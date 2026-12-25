@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MaaX AI agent</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="MaaX is a free, open-source AI agent for Windows, macOS and Linux. It works on your files, runs commands and makes videos, and asks before it acts.">
+<meta property="og:title" content="MaaX, an AI agent that asks before it acts">
+<meta property="og:description" content="A free, open-source desktop app and terminal program, written in Rust.">
+<meta property="og:image" content="https://hridayansh018.github.io/maax-agent/images/chat.png">
+<meta property="og:url" content="https://hridayansh018.github.io/maax-agent/">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<style>
+@font-face{font-family:Plex;src:url(fonts/IBMPlexSans-Regular.woff);font-display:swap}
+@font-face{font-family:Plex;font-weight:600;src:url(fonts/IBMPlexSans-SemiBold.woff);font-display:swap}
+@font-face{font-family:PlexMono;src:url(fonts/IBMPlexMono-Regular.woff);font-display:swap}
+:root{color-scheme:light dark;--page:light-dark(#fff,#0d0e11);--ink:light-dark(#14171d,#eceef2);--quiet:light-dark(#4f5868,#a6aebc);--line:light-dark(#d5dae3,#2f3440);--link:light-dark(#1f62d6,#82b4ff);--blue:light-dark(#1f62d6,#1a4fae);--night:light-dark(#0d0e11,#171a21);--mono:PlexMono,Consolas,Menlo,monospace}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--page);color:var(--ink);font:17px/1.55 Plex,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+a{color:var(--link)}
+h1,h2,h3{font-weight:600;margin:0;text-wrap:balance}
+h1{font-size:clamp(36px,4.6vw,60px);line-height:1.05;letter-spacing:-.02em}
+h2{font-size:clamp(30px,3.4vw,44px);line-height:1.1;letter-spacing:-.015em}
+h3{font-size:19px}
+p{margin:0;max-width:64ch}
+img{max-width:100%;height:auto;display:block}
+:focus-visible{outline:3px solid #ffb84d;outline-offset:2px;border-radius:4px}
+.band{padding:clamp(52px,7vw,104px) max(5vw,18px)}
+.in{max-width:1200px;margin:auto}
+.lead{font-size:19px;margin-top:16px}
+.quiet{color:var(--quiet)}
+.two{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(28px,5vw,72px);align-items:center}
+.btn{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;border-radius:10px;font-weight:600;text-decoration:none;color:inherit;border:2px solid currentColor}
+.row{display:flex;flex-wrap:wrap;gap:12px;margin-top:28px}
+.blue,.night{color:#fff}
+.blue{background:var(--blue)}
+.night{background:var(--night)}
+.night a:not(.btn){color:#82b4ff}
+.night .quiet{color:#b4bccb}
+.solid{background:#fff;color:#0d0e11;border-color:#fff}
+.blue a:not(.btn){color:#fff}
+.shot{border-radius:12px;border:1px solid #343a47}
+code{font-family:var(--mono);font-size:.92em}
+
+nav{display:flex;align-items:center;gap:6px 26px;flex-wrap:wrap;position:relative;z-index:2}
+nav a{color:#fff;text-decoration:none;padding:10px 0}
+nav a:hover{text-decoration:underline;text-underline-offset:5px}
+nav .home{display:flex;align-items:center;gap:10px;font-weight:600;font-size:21px;margin-right:auto}
+nav img{width:36px}
+.hero{position:relative;overflow:hidden;padding-top:18px}
+.hero .two{margin-top:clamp(36px,5vw,72px);position:relative;z-index:1;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr)}
+.stage{position:relative}.stage .term{position:relative}
+.mark{position:absolute;left:50%;top:50%;height:calc(100% + 124px);transform:translate(-50%,-50%);max-width:none}
+.term{background:#000;color:#ebeef5;border-radius:14px;box-shadow:0 18px 0 -6px rgb(0 0 0/.28);border:1px solid #2b3550;font:14px/1.5 var(--mono);padding:16px;display:flex;flex-direction:column;height:560px}
+.top{display:flex;justify-content:space-between;gap:16px;margin-bottom:12px}
+.top b,.log b{font-weight:400;color:#fff}
+.top i,.log i{font-style:normal;color:#5f9bff}
+.ctx{border:1px solid #2f7dff;border-radius:7px;padding:5px 10px;flex:none;color:#969dae}
+.bar{height:9px;background:#323c55;width:150px;margin:5px 0}
+.bar span{display:block;height:100%;background:#2f7dff}
+.log{flex:1;overflow-y:auto;overflow-wrap:anywhere;scrollbar-width:thin;scrollbar-color:#323c55 #000}
+.log p{margin:0 0 3px;max-width:none;white-space:pre-wrap}
+.log .t{color:#969dae}
+.log .r{color:#ff6b6b;margin-top:12px}
+.log .d{border-left:2px solid #ff4646;padding-left:10px;margin-bottom:10px}
+.log .g{margin-top:12px}.log .no i{color:#ff6b6b}
+.ask{border:1px solid #ff4646;border-radius:7px;padding:8px;margin-top:10px}
+.ask>span{color:#ff6b6b;padding-left:8px}
+.ask button{display:block;width:100%;text-align:left;font:inherit;color:#ebeef5;background:none;border:0;border-radius:4px;min-height:40px;padding:4px 8px;cursor:pointer}
+.ask button:hover,.ask button:focus-visible{background:#ff4646;color:#000}
+.note{font-size:15px;margin-top:22px;max-width:none}
+
+.head{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:16px 60px;align-items:end;margin-bottom:clamp(28px,4vw,48px)}
+.find{width:100%;font:17px Plex,sans-serif;min-height:52px;padding:0 16px;border-radius:10px;border:1px solid #4a5264;background:#0d0e11;color:#fff}
+.find::placeholder{color:#a6aebc}
+.svc{list-style:none;padding:0;margin:14px 0 0}
+.svc li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 20px;padding:9px 2px;border-bottom:1px solid #343a47}
+.svc b{font-weight:600}
+dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 clamp(32px,6vw,88px);margin:clamp(24px,4vw,44px) 0 0}
+dl div{border-top:2px solid var(--ink);padding:16px 0 30px}
+dt{font-weight:600;font-size:20px}
+dd{margin:4px 0 0;color:var(--quiet)}
+pre{overflow-x:auto;margin:0;background:#0d0e11;color:#eceef2;border-radius:12px;padding:20px;font:14.5px/1.65 var(--mono);border:1px solid #2f3440}
+pre i{font-style:normal;color:#82b4ff}
+.steps{padding:0;margin:26px 0 0;list-style:none}
+.steps li{display:grid;grid-template-columns:7.2em 1fr;gap:14px;padding:11px 0;border-top:1px solid var(--line)}
+.steps b{font-weight:600}
+.safe{display:grid;grid-template-columns:1fr 1fr;gap:32px clamp(32px,6vw,88px);margin-top:36px}
+.safe ul{padding-left:20px;margin:12px 0 0}.safe li{margin-bottom:9px}
+.os{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px;margin:36px 0 52px}
+.os>div{border-top:2px solid var(--ink);padding-top:16px;display:flex;flex-direction:column;gap:8px}
+.os .get{margin-top:auto;padding-top:10px;display:grid;gap:8px;overflow-wrap:anywhere;font-weight:600}
+.code{position:relative;margin-top:18px}
+.code button{position:absolute;right:10px;top:10px;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid #4a5264;background:#1b1e24;color:#fff;font:600 15px Plex,sans-serif;cursor:pointer}
+footer{padding:26px max(5vw,18px);background:var(--night);color:#b4bccb;border-top:1px solid #343a47}
+footer .in{display:flex;flex-wrap:wrap;gap:8px 28px}
+footer a{color:#fff}
+@media(max-width:940px){.two,.hero .two,.head{grid-template-columns:minmax(0,1fr)}.mark{top:-22px;height:calc(100% + 70px);transform:translateX(-50%)}}
+@media(max-width:680px){dl,.safe,.os{grid-template-columns:minmax(0,1fr)}nav{gap:0 18px}nav a:not(.home){font-size:15px}nav .home{width:100%}.term{height:600px;padding:12px;font-size:13.5px}.bar{width:92px}.code pre{padding-top:66px}.steps li{grid-template-columns:1fr;gap:0}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header class="band blue hero">
+  <div class="in">
+    <nav aria-label="Main">
+      <a class="home" href="#"><img src="logo.svg" alt="" width="36" height="36">MaaX</a>
+      <a href="#models">Models</a><a href="#work">Features</a><a href="#safety">Safety</a><a href="#install">Install</a><a href="#contribute">Contribute</a>
+    </nav>
+    <div class="two">
+      <div>
+        <h1>An AI agent for your PC that asks before it acts</h1>
+        <p class="lead">MaaX works on your files, runs commands and makes videos, with the AI models you choose. It is a free, open-source desktop app and terminal program.</p>
+        <div class="row"><a class="btn solid" href="#install">Get MaaX</a><a class="btn" href="https://github.com/Hridayansh018/maax-agent">See the code</a></div>
+        <p class="note">The terminal is a small demo without AI. Answer it, and see what the agent does.</p>
+      </div>
+      <div class="stage">
+        <svg class="mark" viewBox="74 70 364 372" aria-hidden="true" fill="none" stroke-width="86" stroke-linecap="round" stroke-linejoin="round"><path d="M120 116 230 256 120 396" stroke="#fff"/><path d="M392 116 282 256 392 396" stroke="#0d0e11"/></svg>
+        <div class="term" id="demo" role="group" aria-label="Demo of MaaX in a terminal">
+          <div class="top"><div><b>MaaX</b><br><i>Model</i>&nbsp; gemini-helium<br><i>Folder</i> shorts</div><div class="ctx">Context<div class="bar"><span id="full" style="width:12%"></span></div><span id="tokens">3.8k of 32k tokens</span></div></div>
+          <div class="log" id="log" aria-live="polite" tabindex="0" aria-label="Chat"></div>
+          <div class="ask" id="ask"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+<section class="band">
+  <div class="in">
+    <div class="head"><h2>The same agent in a window or a terminal</h2><p class="quiet">Start several agents at once, see which one needs you, attach images, and switch models in the middle of a chat. The app and the terminal share your settings and history.</p></div>
+    <img class="shot" src="images/chat.png" width="1164" height="744" alt="The MaaX app. A chat plans a short video about black holes, with a list of agents on the left.">
+  </div>
+</section>
+
+<section class="band night" id="models">
+  <div class="in two">
+    <div>
+      <h2>Paste a key, pick a model</h2>
+      <p class="lead quiet">MaaX finds the models of each service and marks the free ones where it knows the price. If one fails, it tries the next.</p>
+      <label for="find" style="display:block;margin:26px 0 8px;font-weight:600">Find a service</label>
+      <input class="find" id="find" type="search" placeholder="Try: free" autocomplete="off">
+      <ul class="svc" id="svc" aria-live="polite"></ul>
+      <p class="quiet" style="margin-top:16px;font-size:15px">Any other server in the OpenAI format works too, such as Ollama on your own computer. Prices and limits are set by each service.</p>
+    </div>
+    <img class="shot" src="images/connectors.png" width="1164" height="744" alt="The connectors page, with Gemini and OpenRouter connected and a Connect button for the others.">
+  </div>
+</section>
+
+<section class="band" id="work">
+  <div class="in">
+    <h2>What you can hand over</h2>
+    <dl>
+      <div><dt>Files and commands</dt><dd>Reads, writes and edits files in the folder you choose. You see each command before it runs.</dd></div>
+      <div><dt>Images and video</dt><dd>Looks at pictures you attach, and at frames from your videos.</dd></div>
+      <div><dt>Large jobs</dt><dd>Gives parts of the work to helper agents, which follow the same rules.</dd></div>
+      <div><dt>The browser</dt><dd>Opens and reads pages in a separate profile, without your sign-ins. Off until you turn it on.</dd></div>
+      <div><dt>The whole computer</dt><dd>Sees the screen and uses mouse and keyboard, if you allow it. Off until you turn it on.</dd></div>
+      <div><dt>Your other tools</dt><dd>Connects to <a href="https://modelcontextprotocol.io">MCP</a> servers, works inside editors through the <a href="https://agentclientprotocol.com">Agent Client Protocol</a>, and follows <a href="https://agents.md">AGENTS.md</a>.</dd></div>
+    </dl>
+    <div class="two" style="margin-top:clamp(28px,5vw,64px)">
+      <div>
+        <h2>From an idea to a captioned video</h2>
+        <p class="lead quiet">A pipeline is a small file with steps. If one fails, run it again: finished steps are not run, or paid for, twice.</p>
+        <ol class="steps"><li><b>Script</b><span>A model writes the narration</span></li><li><b>Captions</b><span>A model times it for the screen</span></li><li><b>Video</b><span>ffmpeg renders the file</span></li><li><b>Check</b><span>A model looks at the result</span></li></ol>
+      </div>
+      <pre tabindex="0" aria-label="Part of a pipeline file">[[step]]
+name = <i>"captions"</i>
+output = <i>"captions.srt"</i>
+prompt = <i>"""
+Turn this narration into SRT captions.
+{{file:script.md}}"""</i>
+
+[[step]]
+name = <i>"video"</i>
+output = <i>"video.mp4"</i>
+inputs = [<i>"captions.srt"</i>]
+command = [<i>"ffmpeg"</i>, <i>"-i"</i>, <i>"background.mp4"</i>,
+  <i>"-vf"</i>, <i>"subtitles=captions.srt"</i>, <i>"video.mp4"</i>]</pre>
+    </div>
+  </div>
+</section>
+
+<section class="band blue" id="safety">
+  <div class="in">
+    <h2>You stay in charge, but it is not a sandbox</h2>
+    <div class="safe">
+      <div><h3>What MaaX does</h3><ul><li>Asks before it changes files, runs commands or opens a new site</li><li>Asks before it reads files that usually hold passwords</li><li>Keeps API keys in your system's credential store</li><li>Keeps settings and chats on your computer, and collects nothing</li></ul></div>
+      <div><h3>What to know</h3><ul><li>What you allow runs with your full permissions</li><li>Your messages, and files the agent reads, go to the AI service you choose</li><li>Free plans may use what you send to improve the service</li><li>Models make mistakes, so read what you approve</li></ul></div>
+    </div>
+    <div class="row"><a class="btn" href="https://github.com/Hridayansh018/maax-agent/blob/main/SECURITY.md">Read the security guide</a></div>
+  </div>
+</section>
+
+<section class="band" id="install">
+  <div class="in">
+    <h2>Install MaaX</h2>
+    <p class="lead quiet" id="release">Installers are on the <a href="https://github.com/Hridayansh018/maax-agent/releases">Releases page</a>. If nothing is listed there yet, build it from the source.</p>
+    <div class="os">
+      <div><h3>Windows</h3><p>Installs for your account, without administrator rights. It is not signed, so Windows may warn you: choose More info, then Run anyway, if you trust it.</p><div class="get" data-end="-setup.exe"></div></div>
+      <div><h3>macOS</h3><p>Open the file and drag MaaX to Applications. It is not signed by Apple, so you may have to allow it under Privacy &amp; Security.</p><div class="get" data-end=".dmg"></div></div>
+      <div><h3>Linux</h3><p>Use the .deb file on Debian and Ubuntu. On others, unpack the .tar.gz file and run install.sh.</p><div class="get" data-end=".deb .tar.gz"></div></div>
+    </div>
+    <h3>Build it from the source</h3>
+    <p class="quiet">You need <a href="https://rustup.rs">Rust</a> and Git. The <a href="https://github.com/Hridayansh018/maax-agent#from-the-source">README</a> lists what else your system needs.</p>
+    <div class="code"><button id="copy" type="button">Copy</button><pre id="src" tabindex="0" aria-label="Commands to build MaaX">git clone https://github.com/Hridayansh018/maax-agent.git
+cd maax-agent
+cargo install --path cli --locked
+cargo install --path desktop --locked</pre></div>
+    <p style="margin-top:22px">Then start <code>maax-desktop</code> and connect a service under Settings, or type <code>maax</code> and <code>/connect</code>.</p>
+  </div>
+</section>
+
+<section class="band night" id="contribute">
+  <div class="in two">
+    <div><h2>Help build MaaX</h2><p class="lead quiet">MaaX is new, written in Rust and open to everyone under the MIT license. Bug reports, better wording and tests on macOS and Linux help as much as code.</p>
+    <div class="row"><a class="btn solid" href="https://github.com/Hridayansh018/maax-agent/blob/main/CONTRIBUTING.md">Read the guide</a><a class="btn" href="https://github.com/Hridayansh018/maax-agent/issues">See the issues</a></div></div>
+    <ol class="steps" style="--line:#343a47"><li><b>Try it</b><span>Tell us what breaks or confuses you</span></li><li><b>Add a service</b><span>Most need only one entry in <code>connectors.rs</code></span></li><li><b>Add a theme</b><span>A few colors in <code>theme.rs</code></span></li><li><b>Share a pipeline</b><span>An example that others can start from</span></li></ol>
+  </div>
+</section>
+</main>
+<footer><div class="in"><span style="margin-right:auto">MaaX, MIT license</span><a href="https://github.com/Hridayansh018/maax-agent">GitHub</a><a href="https://github.com/Hridayansh018/maax-agent/blob/main/cli/README.md">Terminal guide</a><a href="https://github.com/Hridayansh018/maax-agent/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a></div></footer>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const el=(tag,cls,...kids)=>{const e=document.createElement(tag);if(cls)e.className=cls;e.append(...kids);return e};
+// The demo: a scripted chat. Nothing is sent anywhere.
+const log=$('log'),ask=$('ask');
+const say=(cls,...t)=>log.append(el('p',cls,...t));
+const tool=(name,about)=>say('t',el('i','','* '+name+' '),about);
+const steps=[
+ {what:'Create shorts\\captions.srt',detail:'1\n00:00:00,000 --> 00:00:03,200\nWhat if a star fell into itself?',always:'all file changes in this folder',name:'write_file',about:'captions.srt',yes:'Wrote 214 bytes'},
+ {what:'Run this command',detail:'ffmpeg -i draft.mp4 -vf subtitles=captions.srt final.mp4',always:'this exact action',name:'run_command',about:'ffmpeg',yes:'final.mp4 is ready'},
+ {what:'Run this command. CAREFUL: it can delete or change a lot',detail:'del draft*.mp4',always:'this exact action',name:'run_command',about:'del draft*.mp4',yes:'2 files deleted'}];
+let at,done;
+const buttons=(title,list)=>{ask.replaceChildren(el('span','',title),...list.map(([key,text,go])=>{const b=el('button','',key+' '+text);b.type='button';b.dataset.key=key;b.onclick=()=>go();return b}))};
+const next=()=>{
+ $('full').style.width=12+at*7+'%';$('tokens').textContent=(3.8+at*2.2).toFixed(1)+'k of 32k tokens';
+ if(at<steps.length){const s=steps[at];say('r',s.what);say('d',s.detail);
+  buttons('Allow this?',[['y','Yes',()=>pick(1)],['n','No',()=>pick(0)],['a','Always allow '+s.always,()=>pick(2)]])}
+ else{const [a,b,c]=done;
+  say('g',!a&&!b?'I changed nothing.':b?(a?'final.mp4 now has captions.':'ffmpeg stopped, because captions.srt does not exist.'):'The captions are in captions.srt. I did not make the video.',
+   c?' The drafts are deleted.':' Your drafts are still there.');
+  buttons('Done. You decided each step.',[['r','Start again',start]])}
+ log.scrollTop=log.scrollHeight};
+const pick=v=>{const s=steps[at];say(v?'':'no',el('i','',v===2?'Always allowed: '+s.always:v?'Allowed':'Not allowed'));
+ if(v)tool(s.name,s.about+(at===1&&!done[0]?': failed, no captions.srt':': '+s.yes));
+ done.push(v>0);at++;next();const f=ask.querySelector('button');f.focus({preventScroll:true})};
+const start=()=>{at=0;done=[];log.replaceChildren();say('',el('i','','> '),el('b','','Caption draft.mp4 from notes.md, then tidy up'));tool('read_file','notes.md');next()};
+$('demo').addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;const b=[...ask.querySelectorAll('button')].find(b=>b.dataset.key===e.key.toLowerCase());if(b){e.preventDefault();b.click()}});
+start();
+
+// The same texts as in cli/src/connectors.rs
+const services=[['Gemini','Google. Free with limits, sees images'],['OpenRouter','Hundreds of models, some free'],['Groq','Very fast open models. Free with limits'],['NVIDIA','Large open models. Free for testing'],['OpenAI','GPT models. Paid'],['Anthropic','Claude models. Paid'],['DeepSeek','Low-cost models. Paid'],['Mistral','European models'],['xAI','Grok models. Paid'],['Cerebras','Very fast open models. Paid, with a short trial'],['Arena','Models of many companies. Paid']];
+const show=()=>{const words=$('find').value.toLowerCase().split(/\s+/).filter(Boolean);
+ const hits=services.filter(s=>words.every(w=>s.join(' ').toLowerCase().includes(w)));
+ $('svc').replaceChildren(...(hits.length?hits.map(([n,a])=>el('li','',el('b','',n),el('span','quiet',a))):[el('li','','No service matches. You can add others by their address.')]))};
+$('find').oninput=show;show();
+
+$('copy').onclick=async()=>{let t='Copied';try{await navigator.clipboard.writeText($('src').textContent)}catch{getSelection().selectAllChildren($('src'));t='Selected'}$('copy').textContent=t;setTimeout(()=>$('copy').textContent='Copy',1800)};
+
+// Links to the newest installers, once there is a release
+fetch('https://api.github.com/repos/Hridayansh018/maax-agent/releases/latest').then(r=>r.ok?r.json():null).then(r=>{
+ if(!r||!r.assets.length)return;
+ for(const box of document.querySelectorAll('.get'))for(const a of r.assets)if(box.dataset.end.split(' ').some(e=>a.name.endsWith(e))&&a.browser_download_url.startsWith('https://github.com/')){
+  const link=el('a','',a.name);link.href=a.browser_download_url;box.append(link)}
+ const all=el('a','','All files and checksums');all.href='https://github.com/Hridayansh018/maax-agent/releases';
+ $('release').replaceChildren('The newest version is '+r.tag_name+'. ',all)}).catch(()=>{});
+}
+</script>
+</body>
+</html>
