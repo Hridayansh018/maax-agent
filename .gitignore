@@ -1,0 +1,15 @@
+# Only the source code is published. Everything else here is private: settings,
+# chats, the notebook, and the installed programs.
+/*
+!/.gitignore
+!/.gitattributes
+!/.github/
+!/README.md
+!/LICENSE
+!/cli/
+!/desktop/
+!/installer/
+!/packaging/
+!/SECURITY.md
+target/
+local/

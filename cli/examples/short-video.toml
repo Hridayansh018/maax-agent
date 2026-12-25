@@ -1,0 +1,49 @@
+# Makes a 30-second captioned video. Needs ffmpeg on your PATH.
+#   maax run examples/short-video.toml --set topic="why the sky is blue"
+name = "short-video"
+
+[vars]
+topic = ""      # empty means it must be set
+color = "0x1b2a41"
+
+[[step]]
+name = "script"
+output = "script.md"
+prompt = """
+Write the narration for a 30-second explainer video about: {{topic}}
+Use 60 to 75 plain, friendly words with a strong first line. Return only the narration."""
+
+[[step]]
+name = "captions"
+output = "captions.srt"
+strip_fences = true
+prompt = """
+Turn this narration into SRT captions that run from 00:00:00,000 to 00:00:30,000.
+Use at most 8 words per caption. Return only the SRT.
+
+{{file:script.md}}"""
+
+[[step]]
+name = "video"
+output = "video.mp4"
+inputs = ["captions.srt"]
+command = [
+  "ffmpeg", "-y", "-loglevel", "error",
+  "-f", "lavfi", "-i", "color=c={{color}}:s=1280x720:r=30:d=30",
+  "-vf", "subtitles=captions.srt:force_style='FontSize=28,Alignment=10'",
+  "-pix_fmt", "yuv420p", "video.mp4",
+]
+
+# Needs a model that can see pictures. If it does not pass, the video is still
+# there; run again to repeat only the check.
+[[step]]
+name = "check"
+output = "check.md"
+video = "video.mp4"
+check = true
+prompt = """
+These frames are from a captioned video with a plain background. Check that:
+1. captions are visible, readable and not cut off
+2. what they say fits this narration (each frame shows only a small part of it)
+
+{{file:script.md}}"""

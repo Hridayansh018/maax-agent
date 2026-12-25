@@ -1,0 +1,42 @@
+[package]
+name = "maax"
+version = "0.1.0"
+edition = "2024"
+description = "A command-line AI agent with automatic backend fallback and resumable video pipelines"
+license = "MIT"
+readme = "README.md"
+keywords = ["ai", "agent", "cli", "video", "llm"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+anyhow = "1"
+arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
+clap = { version = "4", features = ["derive"] }
+enigo = { version = "0.6.1", optional = true, default-features = false, features = ["x11rb"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+# Windows Credential Manager, macOS Keychain or the Linux kernel keyring.
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
+ratatui = "0.30.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.9"
+toml_edit = "0.25.22"
+tungstenite = "0.30.0"
+unicode-width = "0.2.3"
+# native-tls uses the operating system's TLS, so no C compiler is needed on Windows.
+ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
+xcap = { version = "0.11.0", optional = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+portable-pty = "0.9.0"
+vt100 = "0.18.1"
+
+[features]
+default = ["computer"]
+# Seeing the screen and using the mouse and keyboard. On Linux this needs the
+# development files of PipeWire, libxcb and D-Bus.
+computer = ["dep:enigo", "dep:xcap"]

@@ -1,0 +1,186 @@
+//! `maax serve`: the agent for other programs, as JSON lines.
+//!
+//! In:  {"type":"message","text":..,"images":[paths]}
+//!      {"type":"approval","id":1,"decision":"yes"|"no"|"always"}
+//!      {"type":"model","backend":name|null}   use one backend, or all in order
+//!      {"type":"settings"}, {"type":"mcp"}, {"type":"clear"}, {"type":"compact"}, {"type":"status"}
+//! Out: ready, model, settings, tool, text, usage, approval, answer, compacted, status,
+//!      error (see the `send` calls below).
+//! Progress notes go to standard error. Closing standard input ends the program.
+
+use crate::agent::{Agent, Event};
+use crate::config::Config;
+use crate::media::Picture;
+use crate::store::Session;
+use crate::tools::Decision;
+use anyhow::{Result, bail};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Input {
+    Message {
+        text: String,
+        /// Files the user attached.
+        #[serde(default)]
+        images: Vec<PathBuf>,
+    },
+    Approval {
+        id: u64,
+        decision: Decision,
+    },
+    Model {
+        backend: Option<String>,
+    },
+    /// The settings changed: say which models there are now.
+    Settings,
+    /// Start the MCP servers and say what they offer.
+    Mcp,
+    Clear,
+    Compact,
+    Status,
+}
+
+fn send(value: Value) {
+    let mut out = std::io::stdout().lock();
+    // The other side is gone if this fails; nothing is left to report to.
+    if writeln!(out, "{value}").and_then(|()| out.flush()).is_err() {
+        std::process::exit(0);
+    }
+}
+
+/// Listens on a thread, so that closing the app ends a busy agent too.
+fn listen() -> (Receiver<Input>, Receiver<(u64, Decision)>) {
+    let (inputs, input_queue) = channel();
+    let (approvals, approval_queue) = channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            match serde_json::from_str(&line) {
+                Ok(Input::Approval { id, decision }) => drop(approvals.send((id, decision))),
+                Ok(input) => drop(inputs.send(input)),
+                Err(e) => send(json!({"type": "error", "text": format!("bad input: {e}")})),
+            }
+        }
+        std::process::exit(0);
+    });
+    (input_queue, approval_queue)
+}
+
+fn save(agent: &Agent, session: &mut Session) {
+    if let Err(e) = session.save(&agent.record()) {
+        eprintln!("[maax] cannot save the history: {e:#}");
+    }
+}
+
+fn ready(agent: &Agent, session: &Session) {
+    send(json!({
+        "type": "ready", "session": session.id, "folder": session.folder,
+        "agent": session.agent, "plain": session.plain, "tools": agent.tools.names(),
+        "backends": agent.backends.list(), "backend": agent.backend,
+        "history": agent.transcript()
+    }));
+}
+
+pub fn run(mut agent: Agent, mut session: Session, config: Option<PathBuf>) -> Result<()> {
+    let (inputs, approvals) = listen();
+    let mut id = 0;
+    agent.tools.ask = Box::new(move |action, detail, always| {
+        id += 1;
+        send(json!({
+            "type": "approval", "id": id, "action": action, "detail": detail, "always": always
+        }));
+        loop {
+            match approvals.recv() {
+                Ok((answered, decision)) if answered == id => return decision,
+                Ok(_) => {}
+                Err(_) => return Decision::No,
+            }
+        }
+    });
+    agent.events = Box::new(|event| match event {
+        Event::Text(text) => send(json!({"type": "text", "text": text})),
+        Event::Tool {
+            backend,
+            name,
+            about,
+        } => {
+            send(json!({"type": "tool", "backend": backend, "name": name, "about": about}));
+        }
+        Event::Done { .. } => {}
+        Event::Usage {
+            backend,
+            model,
+            usage,
+        } => {
+            send(json!({"type": "usage", "backend": backend, "model": model, "usage": usage}));
+        }
+    });
+
+    ready(&agent, &session);
+    while let Ok(input) = inputs.recv() {
+        // The settings can change while a chat is open. Ones that cannot be read
+        // are left alone: they may be half saved.
+        if let Ok(config) = Config::load(config.as_deref()) {
+            agent.backends.update(&config);
+            agent.tools.configure(&config);
+        }
+        if let Err(e) = handle(input, &mut agent, &mut session) {
+            send(json!({"type": "error", "text": format!("{e:#}")}));
+        }
+    }
+    Ok(())
+}
+
+fn handle(input: Input, agent: &mut Agent, session: &mut Session) -> Result<()> {
+    match input {
+        Input::Message { text, images } => {
+            let pictures = images
+                .iter()
+                .map(|i| Picture::open(i))
+                .collect::<Result<Vec<_>>>()?;
+            let answer = agent.send(&text, &pictures)?;
+            save(agent, session);
+            send(json!({"type": "answer", "text": answer}));
+        }
+        Input::Model { backend } => {
+            if let Some(name) = &backend {
+                match agent.backends.list().iter().find(|b| b["name"] == *name) {
+                    Some(b) if b["paused"] == true => bail!("'{name}' is paused"),
+                    Some(_) => {}
+                    None => bail!("there is no API named '{name}'"),
+                }
+            }
+            agent.backend = backend;
+            send(json!({"type": "model", "backend": agent.backend}));
+        }
+        Input::Mcp => {
+            agent.tools.prepare();
+            send(json!({"type": "mcp", "items": agent.tools.mcp.status()}));
+        }
+        Input::Settings => {
+            send(json!({"type": "settings", "backends": agent.backends.list()}));
+        }
+        Input::Clear => {
+            let plain = session.plain;
+            *session = Session::new(session.agent.take(), session.folder.clone());
+            session.plain = plain;
+            agent.clear();
+            ready(agent, session);
+        }
+        Input::Compact => {
+            agent.compact()?;
+            save(agent, session);
+            send(json!({"type": "compacted", "usage": agent.usage}));
+        }
+        Input::Status => {
+            send(json!({"type": "status", "items": agent.backends.status()}));
+        }
+        Input::Approval { .. } => {}
+    }
+    Ok(())
+}

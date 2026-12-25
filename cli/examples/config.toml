@@ -1,0 +1,31 @@
+# MaaX configuration. Backends are tried from top to bottom: when one is out of
+# quota, down or missing its key, MaaX moves on to the next.
+#
+# Never put a key in this file. Set the environment variable named by api_key_env.
+
+max_steps = 40
+
+[[backend]]
+name = "gemini"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+model = "gemini-helium"
+api_key_env = "GEMINI_API_KEY"
+
+[[backend]]
+name = "openrouter"
+base_url = "https://openrouter.ai/api/v1"
+model = "openrouter/free"
+api_key_env = "OPENROUTER_API_KEY"
+
+# A model you host yourself. MaaX checks health_url, runs `start` if it is not
+# live, waits until it answers, and then uses it.
+#
+# [[backend]]
+# name = "my-gpu"
+# base_url = "https://YOUR-ENDPOINT/v1"
+# model = "muse-glimmer-1.5"
+# api_key_env = "MY_GPU_KEY"
+# health_url = "https://YOUR-ENDPOINT/health"
+# start = ["modal", "deploy", "C:/path/to/serve.py"]
+# start_timeout_secs = 900
+# context = 32768            # tokens the model can hold

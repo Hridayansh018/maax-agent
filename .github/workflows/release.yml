@@ -1,0 +1,78 @@
+# Publishes installers for Windows, macOS and Linux when a version tag such as
+# v0.1.0 is pushed.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+          - os: macos-latest # Apple processors
+          - os: macos-15-intel
+          - os: ubuntu-22.04 # an older system, so that newer ones can run the result
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: The tag must match the version in every Cargo.toml
+        run: |
+          for part in cli desktop installer; do
+            grep -qx "version = \"${GITHUB_REF_NAME#v}\"" "$part/Cargo.toml"
+          done
+      - if: runner.os == 'Linux'
+        run: bash packaging/linux-libraries.sh
+      - run: cargo build --release --locked --manifest-path cli/Cargo.toml
+      - run: cargo build --release --locked --manifest-path desktop/Cargo.toml
+      - name: Pack
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          mkdir programs out
+          case $RUNNER_OS in
+            Windows)
+              cp target/release/maax.exe target/release/maax-desktop.exe programs/
+              MAAX_PROGRAMS="$GITHUB_WORKSPACE/programs" \
+                cargo build --release --locked --manifest-path installer/Cargo.toml
+              cp target/release/maax-setup.exe "out/MaaX-$version-windows-setup.exe"
+              cp README.md LICENSE programs/
+              7z a "out/MaaX-$version-windows.zip" ./programs/* > /dev/null
+              ;;
+            macOS)
+              cp target/release/maax target/release/maax-desktop programs/
+              bash packaging/macos.sh "$version" programs out
+              ;;
+            Linux)
+              cp target/release/maax target/release/maax-desktop programs/
+              bash packaging/linux.sh "$version" programs out
+              ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - run: cd out && sha256sum * > SHA256SUMS.txt
+      - run: gh release create "$GITHUB_REF_NAME" out/* --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
