@@ -71,9 +71,9 @@ is not signed by Apple. If macOS blocks it, try to open it once, then allow it u
 
 ### Linux
 
-On Debian and Ubuntu, install the `.deb` file with `sudo apt install ./FILE.deb`. On
-others, unpack the `.tar.gz` file and run `./install.sh`, which installs for your
-account only.
+You need Ubuntu 24.04, Debian 13 or something as new. On Debian and Ubuntu, install
+the `.deb` file with `sudo apt install ./FILE.deb`. On others, unpack the `.tar.gz`
+file and run `./install.sh`, which installs for your account only.
 
 `SHA256SUMS.txt` on the Releases page lets you check any download.
 

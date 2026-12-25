@@ -33,7 +33,7 @@ Architecture: $deb
 Maintainer: MaaX contributors
 Section: utils
 Priority: optional
-Depends: libc6, libssl3 | libssl3t64, libgl1, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libxcb-randr0, libdbus-1-3, libpipewire-0.3-0 | libpipewire-0.3-0t64
+Depends: libc6 (>= 2.39), libssl3 | libssl3t64, libgl1, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libxcb-randr0, libdbus-1-3, libpipewire-0.3-0 | libpipewire-0.3-0t64
 Recommends: ffmpeg, xdg-desktop-portal
 Description: AI agent for your PC
  Chats, edits files, runs commands, looks at images and drives video pipelines,
