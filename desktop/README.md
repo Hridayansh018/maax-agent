@@ -3,10 +3,14 @@
 A desktop app for the [MaaX](../README.md) command-line agent, written in
 Rust with [egui](https://github.com/emilk/egui).
 
-- Chat with AI: just talk, without a folder or tools
+- Chat with AI: ask anything, without choosing a folder. It asks before it opens files
+  or runs commands
+- Fold the sidebar away with its button or Ctrl+B
 - Switch models during a chat, and see how many tokens it uses
 - Run several agents at once and see which one needs you
 - Approve or refuse each file change and command
+- Attach documents and other files: choose or drop them. PDF, Word, PowerPoint and text
+  files are read for the model
 - Attach images: choose, drop or paste them, if the model can see images
 - Create agents with their own instructions, folder, API and tools
 - Reopen earlier chats

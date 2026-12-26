@@ -1,16 +1,17 @@
 //! Draws the window: a sidebar, and a chat, the history or the settings beside it.
 
-use crate::app::{Answer, Desktop, Dialog, Fetch, MAX_PICTURES, Page, Tab, Target, title};
+use crate::app::{Answer, Desktop, Dialog, Fetch, MAX_FILES, Page, Tab, Target, title};
+use crate::attached::{Attached, TYPES};
 use crate::data::{Agent, Api, Model, TOOLS};
 use crate::link::{Entry, Running, Start, State};
-use crate::picture::{Picture, TYPES};
 use crate::theme::{self, Palette, strong};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     self, Align, Button, CentralPanel, Color32, ComboBox, Context, CornerRadius, FontFamily,
     FontId, Frame, Id, Image, Key, KeyboardShortcut, Label, Layout, Margin, Modal, Modifiers,
-    Panel, Response, RichText, ScrollArea, Sense, Stroke, TextEdit, TextFormat, TextStyle,
-    TextureHandle, TextureOptions, Ui, ViewportCommand, vec2,
+    Painter, Panel, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind,
+    TextEdit, TextFormat, TextStyle, TextureHandle, TextureOptions, Ui, ViewportCommand,
+    WidgetInfo, style::ScrollAnimation, vec2,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -27,27 +28,30 @@ pub fn logo(ctx: &Context) -> Option<TextureHandle> {
 // --- Building blocks ---
 
 /// The one button that matters most.
-fn main_button(text: &str, p: &Palette) -> Button<'static> {
+pub(crate) fn main_button(text: &str, p: &Palette) -> Button<'static> {
     Button::new(strong(text).color(Color32::WHITE))
         .fill(p.accent)
         .stroke(Stroke::NONE)
 }
 
 /// A button that is only text until the mouse is over it.
-fn quiet_button(ui: &mut Ui, text: &str) -> Response {
+pub(crate) fn quiet_button(ui: &mut Ui, text: &str) -> Response {
     let color = theme::of(ui).quiet;
     ui.add(Button::new(RichText::new(text).color(color)).frame_when_inactive(false))
 }
 
-fn chip(ui: &mut Ui, text: &str, color: Color32) {
+pub(crate) fn chip(ui: &mut Ui, text: &str, color: Color32) {
     let font = TextStyle::Small.resolve(ui.style());
+    let name = text;
     let text = ui.painter().layout_no_wrap(text.to_string(), font, color);
-    let (area, _) = ui.allocate_exact_size(text.size() + vec2(14.0, 6.0), Sense::hover());
+    let (area, chip) = ui.allocate_exact_size(text.size() + vec2(14.0, 6.0), Sense::hover());
+    // Painted text means nothing to a screen reader.
+    chip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
     ui.painter().rect_filled(area, 6.0, theme::of(ui).raised);
     ui.painter().galley(area.min + vec2(7.0, 3.0), text, color);
 }
 
-fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = theme::of(ui);
     Frame::new()
         .fill(p.page)
@@ -62,7 +66,7 @@ fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// Centers content in a column that is comfortable to read.
-fn column<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn column<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let width = ui.available_width().min(COLUMN);
     let side = ((ui.available_width() - width) / 2.0).max(0.0);
     ui.horizontal_top(|ui| {
@@ -76,7 +80,7 @@ fn column<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
+pub(crate) fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
     let name = ui.label(label);
     let input = TextEdit::singleline(text)
         .hint_text(hint)
@@ -85,7 +89,7 @@ fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
     pasteable(ui.add(input)).labelled_by(name.id);
 }
 
-fn key_field(ui: &mut Ui, label: &str, key: &mut String, hint: &str) {
+pub(crate) fn key_field(ui: &mut Ui, label: &str, key: &mut String, hint: &str) {
     let name = ui.label(label);
     let input = TextEdit::singleline(key)
         .password(true)
@@ -97,7 +101,7 @@ fn key_field(ui: &mut Ui, label: &str, key: &mut String, hint: &str) {
 }
 
 /// Adds a right-click menu for pasting.
-fn pasteable(input: Response) -> Response {
+pub(crate) fn pasteable(input: Response) -> Response {
     input.context_menu(|ui| {
         if ui.button("Paste").clicked() {
             input.request_focus();
@@ -106,6 +110,39 @@ fn pasteable(input: Response) -> Response {
         }
     });
     input
+}
+
+/// A small button with a drawing. Its name shows on hover and for screen readers.
+fn icon_button(
+    ui: &mut Ui,
+    p: &Palette,
+    name: &str,
+    draw: fn(&Painter, Rect, &Palette),
+) -> Response {
+    let (area, response) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    if response.hovered() || response.has_focus() {
+        ui.painter()
+            .rect_filled(area, CornerRadius::same(8), p.chosen);
+    }
+    draw(ui.painter(), area.shrink(8.0), p);
+    response.on_hover_text(name)
+}
+
+fn draw_sidebar(painter: &Painter, area: Rect, p: &Palette) {
+    let line = Stroke::new(1.5, p.quiet);
+    painter.rect_stroke(area, CornerRadius::same(3), line, StrokeKind::Middle);
+    painter.vline(area.left() + 5.5, area.y_range(), line);
+}
+
+fn draw_plus(painter: &Painter, area: Rect, p: &Palette) {
+    let line = Stroke::new(1.5, p.quiet);
+    painter.hline(area.x_range(), area.center().y, line);
+    painter.vline(area.center().x, area.y_range(), line);
+}
+
+fn draw_dot(painter: &Painter, area: Rect, p: &Palette) {
+    painter.circle_filled(area.center(), 5.0, p.warn);
 }
 
 /// An entry of the sidebar, as wide as the sidebar.
@@ -137,7 +174,7 @@ fn state_label(state: State, p: &Palette) -> (&'static str, Color32) {
     }
 }
 
-fn ago(time: u64) -> String {
+pub(crate) fn ago(time: u64) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -271,10 +308,20 @@ impl Desktop {
         let side = Frame::new()
             .fill(p.side)
             .inner_margin(Margin::symmetric(12, 14));
-        Panel::left("sidebar")
-            .exact_size(256.0)
-            .frame(side)
-            .show(ui, |ui| self.sidebar(ui, &p));
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
+            self.fold();
+        }
+        if self.look.folded {
+            Panel::left("strip")
+                .exact_size(56.0)
+                .frame(side)
+                .show(ui, |ui| self.strip(ui, &p));
+        } else {
+            Panel::left("sidebar")
+                .exact_size(256.0)
+                .frame(side)
+                .show(ui, |ui| self.sidebar(ui, &p));
+        }
         let page = Frame::new()
             .fill(p.page)
             .inner_margin(Margin::symmetric(24, 16));
@@ -284,6 +331,7 @@ impl Desktop {
             }
             match self.page {
                 Page::Chat => self.chat(ui, &p),
+                Page::Documents => self.documents.show(ui, &p),
                 Page::History => self.history(ui, &p),
                 Page::Settings => self.settings(ui, &p),
             }
@@ -312,22 +360,53 @@ impl Desktop {
         ui.add_space(8.0);
     }
 
+    /// Folds the sidebar away, or brings it back.
+    fn fold(&mut self) {
+        self.look.folded = !self.look.folded;
+        let _ = self.paths.save_look(&self.look);
+    }
+
+    /// What is left of the sidebar when it is folded.
+    fn strip(&mut self, ui: &mut Ui, p: &Palette) {
+        if icon_button(ui, p, "Show sidebar", draw_sidebar).clicked() {
+            self.fold();
+        }
+        if icon_button(ui, p, "Chat with AI", draw_plus).clicked() {
+            let ctx = ui.ctx().clone();
+            self.start(Start::Open, &ctx);
+        }
+        // A question must not be missed because the list of agents is hidden.
+        let waiting = |a: &Running| a.state == State::NeedsYou;
+        if let Some(i) = self.running.iter().position(waiting)
+            && (self.page != Page::Chat || self.selected != i)
+            && icon_button(ui, p, "An agent needs you", draw_dot).clicked()
+        {
+            self.selected = i;
+            self.page = Page::Chat;
+        }
+    }
+
     fn sidebar(&mut self, ui: &mut Ui, p: &Palette) {
         ui.horizontal(|ui| {
             if let Some(logo) = &self.logo {
                 ui.add(Image::new(logo).max_height(26.0));
             }
             ui.label(strong("MaaX").size(19.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icon_button(ui, p, "Hide sidebar", draw_sidebar).clicked() {
+                    self.fold();
+                }
+            });
         });
         ui.add_space(12.0);
         let ctx = ui.ctx().clone();
         let talk = main_button("Chat with AI", p).min_size(vec2(ui.available_width(), 38.0));
         if ui
             .add(talk)
-            .on_hover_text("Just talk: it cannot see your files or run anything")
+            .on_hover_text("Ask anything. It asks you before it opens files or runs commands")
             .clicked()
         {
-            self.start(Start::Plain, &ctx);
+            self.start(Start::Open, &ctx);
         }
         ui.add_space(4.0);
         if entry(ui, false, "New chat in a folder...")
@@ -353,6 +432,7 @@ impl Desktop {
             .show(ui, |ui| {
                 for (page, name) in [
                     (Page::Chat, "Chat"),
+                    (Page::Documents, "Documents"),
                     (Page::History, "History"),
                     (Page::Settings, "Settings"),
                 ] {
@@ -454,6 +534,11 @@ impl Desktop {
             return self.welcome(ui, p);
         }
         let (mut browse, mut decision) = (None, None);
+        // Where the pointer is, unless it is over the sidebar or a window on top.
+        let whole = ui.max_rect().expand2(vec2(24.0, 16.0));
+        let on_top = |at: &egui::Pos2| ui.ctx().layer_id_at(*at) == Some(ui.layer_id());
+        let beside = ui.input(|i| i.pointer.hover_pos());
+        let beside = beside.filter(|at| whole.contains(*at)).filter(on_top);
         let connected = self.connected();
         let agent = &mut self.running[self.selected];
         chat_top(ui, agent, p);
@@ -469,29 +554,39 @@ impl Desktop {
                     composer(ui, agent, p, &connected, &mut browse, &mut problem)
                 });
             });
-        ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
-            column(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
-                if agent.entries.is_empty() && agent.state == State::Ready {
-                    ui.add_space(ui.available_height() * 0.3);
-                    ui.vertical_centered(|ui| {
-                        ui.label(strong("What can I help with?").size(24.0));
-                        ui.weak(match agent.plain {
-                            true => "Ask anything.",
-                            false => "Describe the task. Changes to files and commands ask you first.",
+        let list = ui.available_rect_before_wrap();
+        ScrollArea::vertical()
+            .auto_shrink(false)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                // The wheel also works over the title, the message box and the margins.
+                if beside.is_some_and(|at| !list.contains(at)) {
+                    let turned = ui.input(|i| i.smooth_scroll_delta().y);
+                    if turned != 0.0 {
+                        ui.scroll_with_delta_animation(vec2(0.0, turned), ScrollAnimation::none());
+                    }
+                }
+                column(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    if agent.entries.is_empty() && agent.state == State::Ready {
+                        ui.add_space(ui.available_height() * 0.3);
+                        ui.vertical_centered(|ui| {
+                            ui.label(strong("What can I help with?").size(24.0));
+                            ui.weak(
+                                "Describe the task. Changes to files and commands ask you first.",
+                            );
                         });
-                    });
-                }
-                for (i, item) in agent.entries.iter().enumerate() {
-                    ui.push_id(i, |ui| show_entry(ui, item, p, &mut decision));
-                }
-                if agent.state == State::Working {
-                    ui.label(RichText::new("Working...").color(p.quiet));
-                    ui.ctx().request_repaint_after(Duration::from_secs(1));
-                }
-                ui.add_space(8.0);
+                    }
+                    for (i, item) in agent.entries.iter().enumerate() {
+                        ui.push_id(i, |ui| show_entry(ui, item, p, &mut decision));
+                    }
+                    if agent.state == State::Working {
+                        ui.label(RichText::new("Working...").color(p.quiet));
+                        ui.ctx().request_repaint_after(Duration::from_secs(1));
+                    }
+                    ui.add_space(8.0);
+                });
             });
-        });
         if let Some((id, answer)) = decision {
             agent.decide(id, answer);
         }
@@ -532,7 +627,7 @@ impl Desktop {
                 ui.add_space(2.0);
                 if ready {
                     ui.weak(
-                        "Click Chat with AI to just talk, or choose a folder to work on its files.",
+                        "Click Chat with AI to ask anything, or choose a folder to work on a project.",
                     );
                     ui.add_space(14.0);
                     if ui
@@ -630,6 +725,7 @@ impl Desktop {
                     (Tab::Services, "Connectors"),
                     (Tab::Models, "Your models"),
                     (Tab::Tools, "Tools"),
+                    (Tab::Telegram, "Telegram"),
                     (Tab::Look, "Appearance"),
                 ] {
                     let chosen = self.tab == tab;
@@ -655,6 +751,17 @@ impl Desktop {
                 Tab::Services => self.services_tab(ui, p),
                 Tab::Models => self.models_tab(ui, p),
                 Tab::Tools => self.tools_tab(ui, p),
+                Tab::Telegram => {
+                    let mut with_app = self.look.telegram;
+                    let folder = self.documents.folder.clone();
+                    self.bot.show(ui, p, &self.paths, &folder, &mut with_app);
+                    if with_app != self.look.telegram {
+                        self.look.telegram = with_app;
+                        if let Err(error) = self.paths.save_look(&self.look) {
+                            self.problem = Some(error.to_string());
+                        }
+                    }
+                }
                 Tab::Look => self.look_tab(ui, p),
             });
         });
@@ -1078,7 +1185,7 @@ fn chat_top(ui: &mut Ui, agent: &mut Running, p: &Palette) {
             }
         });
     });
-    if !agent.plain && !agent.folder.as_os_str().is_empty() {
+    if !agent.folder.as_os_str().is_empty() {
         let folder = agent.folder.display().to_string();
         ui.add(Label::new(RichText::new(folder).small().color(p.quiet)).truncate());
     }
@@ -1087,7 +1194,7 @@ fn chat_top(ui: &mut Ui, agent: &mut Running, p: &Palette) {
 
 fn show_entry(ui: &mut Ui, item: &Entry, p: &Palette, decision: &mut Option<(u64, &'static str)>) {
     match item {
-        Entry::User(text, pictures) => {
+        Entry::User(text, files) => {
             Frame::new()
                 .fill(p.raised)
                 .corner_radius(CornerRadius::same(14))
@@ -1095,15 +1202,15 @@ fn show_entry(ui: &mut Ui, item: &Entry, p: &Palette, decision: &mut Option<(u64
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(Label::new(text).wrap());
-                    if !pictures.is_empty() {
+                    if !files.is_empty() {
                         ui.horizontal_wrapped(|ui| {
-                            for picture in pictures {
-                                ui.add(
-                                    Image::new(&picture.preview)
-                                        .max_height(160.0)
-                                        .corner_radius(8),
-                                )
-                                .on_hover_text(&picture.name);
+                            for file in files {
+                                match &file.preview {
+                                    Some(preview) => ui
+                                        .add(Image::new(preview).max_height(160.0).corner_radius(8))
+                                        .on_hover_text(&file.name),
+                                    None => file_chip(ui, file, p),
+                                };
                             }
                         });
                     }
@@ -1153,6 +1260,20 @@ fn show_entry(ui: &mut Ui, item: &Entry, p: &Palette, decision: &mut Option<(u64
     }
 }
 
+/// An attached file that has no preview.
+fn file_chip(ui: &mut Ui, file: &Attached, p: &Palette) -> Response {
+    Frame::new()
+        .fill(p.page)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.add(Label::new(RichText::new(&file.name).small()))
+        })
+        .response
+        .on_hover_text(file.path.display().to_string())
+}
+
 fn composer(
     ui: &mut Ui,
     agent: &mut Running,
@@ -1180,17 +1301,18 @@ fn composer(
         .corner_radius(CornerRadius::same(16))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
-            if !agent.pictures.is_empty() {
+            if !agent.attached.is_empty() {
                 let mut remove = None;
                 ui.horizontal_wrapped(|ui| {
-                    for (i, picture) in agent.pictures.iter().enumerate() {
+                    for (i, file) in agent.attached.iter().enumerate() {
                         ui.push_id(("attached", i), |ui| {
-                            ui.add(
-                                Image::new(&picture.preview)
-                                    .max_height(48.0)
-                                    .corner_radius(6),
-                            );
-                            ui.small(&picture.name);
+                            match &file.preview {
+                                Some(preview) => {
+                                    ui.add(Image::new(preview).max_height(48.0).corner_radius(6));
+                                    ui.small(&file.name);
+                                }
+                                None => drop(file_chip(ui, file, p)),
+                            }
                             if ui.small_button("Remove").clicked() {
                                 remove = Some(i);
                             }
@@ -1198,7 +1320,7 @@ fn composer(
                     }
                 });
                 if let Some(i) = remove {
-                    agent.pictures.remove(i).discard();
+                    agent.attached.remove(i).discard();
                 }
             }
             let input = TextEdit::multiline(&mut agent.draft)
@@ -1217,11 +1339,15 @@ fn composer(
                 && ui.input(|i| i.key_pressed(Key::Enter) && i.modifiers.is_none());
             ui.horizontal(|ui| {
                 if ui
-                    .button("+ Image")
-                    .on_hover_text("You can also drop images here, or paste one with Ctrl+V")
+                    .button("+ Attach")
+                    .on_hover_text(
+                        "Documents, images and other files. You can also drop them here, or paste \
+                         an image with Ctrl+V. What they say is sent to the AI model",
+                    )
                     .clicked()
                     && let Some(files) = rfd::FileDialog::new()
-                        .add_filter("Images", &TYPES)
+                        .add_filter("Documents and images", &TYPES)
+                        .add_filter("All files", &["*"])
                         .pick_files()
                 {
                     chosen.extend(files);
@@ -1241,13 +1367,13 @@ fn composer(
             });
         });
     let ctx = ui.ctx().clone();
-    let opened = chosen.iter().map(|path| Picture::open(path, &ctx));
-    for picture in opened.chain(pasted.iter().map(|image| Picture::paste(image, &ctx))) {
-        match picture {
-            Ok(_) if agent.pictures.len() >= MAX_PICTURES => {
-                *problem = Some(format!("Attach up to {MAX_PICTURES} images at a time."));
+    let opened = chosen.iter().map(|path| Attached::open(path, &ctx));
+    for file in opened.chain(pasted.iter().map(|image| Attached::paste(image, &ctx))) {
+        match file {
+            Ok(_) if agent.attached.len() >= MAX_FILES => {
+                *problem = Some(format!("Attach up to {MAX_FILES} files at a time."));
             }
-            Ok(picture) => agent.pictures.push(picture),
+            Ok(file) => agent.attached.push(file),
             Err(error) => *problem = Some(error.to_string()),
         }
     }

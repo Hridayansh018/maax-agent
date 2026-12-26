@@ -1,4 +1,4 @@
-//! Pictures attached to a message.
+//! Files attached to a message: pictures with a preview, and anything else by name.
 
 use crate::data::Result;
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
@@ -6,27 +6,50 @@ use image::{DynamicImage, ImageDecoder, ImageReader};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const TYPES: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+/// What the file dialog offers first. Any other file can be attached too.
+pub const TYPES: [&str; 15] = [
+    "pdf", "docx", "pptx", "md", "txt", "csv", "html", "svg", "ico", "png", "jpg", "jpeg", "webp",
+    "gif", "bmp",
+];
 const PREVIEW: u32 = 320;
 const MAX_BYTES: u64 = 50_000_000;
 
 #[derive(Clone)]
-pub struct Picture {
+pub struct Attached {
     pub path: PathBuf,
     pub name: String,
-    pub preview: TextureHandle,
+    /// Pictures have one.
+    pub preview: Option<TextureHandle>,
     /// Pasted, so the file is ours to delete once it was sent.
     pub pasted: bool,
 }
 
-impl Picture {
+impl Attached {
     pub fn open(path: &Path, ctx: &Context) -> Result<Self> {
         let name = path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        if std::fs::metadata(path)?.len() > MAX_BYTES {
+        let about = std::fs::metadata(path).map_err(|e| format!("Cannot open {name}: {e}"))?;
+        if about.is_dir() {
+            return Err(format!(
+                "{name} is a folder. Name it in your message instead, or start a chat in it."
+            )
+            .into());
+        }
+        let ending = path.extension().unwrap_or_default().to_string_lossy();
+        if !PICTURES.contains(&ending.to_lowercase().as_str()) {
+            // The agent reads it when the message is sent.
+            return Ok(Self {
+                path: path.to_path_buf(),
+                name,
+                preview: None,
+                pasted: false,
+            });
+        }
+        if about.len() > MAX_BYTES {
             return Err(format!("{name} is larger than 50 MB.").into());
         }
         let load = || -> Result<DynamicImage> {
@@ -46,7 +69,7 @@ impl Picture {
         let pixels = ColorImage::from_rgba_unmultiplied(size, &small);
         Ok(Self {
             path: path.to_path_buf(),
-            preview: ctx.load_texture(&name, pixels, TextureOptions::LINEAR),
+            preview: Some(ctx.load_texture(&name, pixels, TextureOptions::LINEAR)),
             name,
             pasted: false,
         })

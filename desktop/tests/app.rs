@@ -218,12 +218,13 @@ fn sends_attached_and_pasted_images() {
     app.run();
     wait_for(&mut app, "Remove");
     assert_eq!(app.query_all_by_label("Remove").count(), 2);
-    app.state_mut()
-        .attach(&paths.home.join("config.toml"), &ctx);
+    let broken = paths.home.join("broken.png");
+    std::fs::write(&broken, "no picture").unwrap();
+    app.state_mut().attach(&broken, &ctx);
     app.run();
     wait_for(
         &mut app,
-        "config.toml is not a PNG, JPEG, WebP, GIF or BMP image.",
+        "broken.png is not a PNG, JPEG, WebP, GIF or BMP image.",
     );
 
     click(&mut app, "Send");
@@ -240,7 +241,7 @@ fn sends_attached_and_pasted_images() {
 }
 
 #[test]
-fn chats_with_the_ai_alone_and_switches_models() {
+fn chats_without_a_project_and_switches_models() {
     let wrong = api(vec![]);
     let (mut app, paths) = open("plain", &wrong);
     let right = api(vec![json!({"content": "Hello there."})]);
@@ -266,7 +267,122 @@ fn chats_with_the_ai_alone_and_switches_models() {
     click(&mut app, "History");
     wait_for(&mut app, "hi");
     let saved = paths.sessions();
-    assert!(saved[0].plain);
+    assert!(!saved[0].plain);
+    assert!(saved[0].folder.ends_with("workspace"));
+}
+
+#[test]
+fn gives_tools_to_a_chat_that_could_only_talk() {
+    let url = api(vec![
+        json!({"content": null, "tool_calls": [{"id": "1", "type": "function", "function":
+            {"name": "run_command", "arguments": "{\"command\": \"echo works\"}"}}]}),
+        json!({"content": "I ran it."}),
+    ]);
+    let (mut app, paths) = open("upgrade", &url);
+    let sessions = paths.home.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let old = json!({"id": "old-1", "title": "Old talk", "folder": paths.home, "plain": true,
+        "updated": 1, "messages": [{"role": "user", "content": "run something"},
+            {"role": "assistant", "content": "I cannot run commands."}]});
+    std::fs::write(sessions.join("old-1.json"), old.to_string()).unwrap();
+    app.run();
+    click(&mut app, "History");
+    click(&mut app, "Open");
+    wait_for(&mut app, "Ready");
+    wait_for(&mut app, "I cannot run commands.");
+    app.state_mut().type_message("try again");
+    app.run();
+    click(&mut app, "Send");
+    wait_for(&mut app, "Run this command");
+    click(&mut app, "Allow");
+    wait_for(&mut app, "I ran it.");
+    let saved = paths.sessions();
+    assert_eq!((saved.len(), saved[0].plain), (1, false));
+}
+
+#[test]
+fn attaches_documents_and_shows_only_their_names() {
+    let url = api(vec![json!({"content": "A plan for bees."})]);
+    let (mut app, paths) = open("attach", &url);
+    let ctx = app.ctx.clone();
+    app.run();
+    click(&mut app, "Chat with AI");
+    wait_for(&mut app, "Ready");
+    let plan = paths.home.join("plan.docx");
+    let desk = maax_documents::Desk::default();
+    desk.write(&plan, "# Bees\n\nThe queen wears green.")
+        .unwrap();
+    app.state_mut().attach(&paths.home.join("work"), &ctx);
+    app.run();
+    wait_for(
+        &mut app,
+        "work is a folder. Name it in your message instead, or start a chat in it.",
+    );
+    app.state_mut().attach(&plan, &ctx);
+    app.run();
+    wait_for(&mut app, "plan.docx");
+    click(&mut app, "Send");
+    wait_for(&mut app, "A plan for bees.");
+    let saved = std::fs::read_dir(paths.home.join("sessions")).unwrap();
+    let saved = saved.flatten().next().unwrap().path();
+    let saved = std::fs::read_to_string(saved).unwrap();
+    assert!(saved.contains("The queen wears green."));
+    click(&mut app, "Close");
+    click(&mut app, "History");
+    click(&mut app, "Open");
+    wait_for(&mut app, "What is in this file?\n[Attached: plan.docx]");
+}
+
+#[test]
+fn folds_the_sidebar_and_remembers_it() {
+    let (mut app, paths) = open("fold", "http://127.0.0.1:9");
+    app.run();
+    click(&mut app, "Hide sidebar");
+    assert_eq!(app.query_all_by_label("History").count(), 0);
+    assert!(paths.look().folded);
+    click(&mut app, "Show sidebar");
+    wait_for(&mut app, "History");
+    assert!(!paths.look().folded);
+}
+
+#[test]
+fn scrolls_a_chat_wherever_the_pointer_is() {
+    use eframe::egui::{
+        Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase, pos2, vec2,
+    };
+    let long: Vec<String> = (1..=80).map(|n| format!("Row {n}.\n")).collect();
+    let url = api(vec![json!({"content": long.join("\n")})]);
+    let (mut app, _) = open("scroll", &url);
+    app.run();
+    click(&mut app, "Chat with AI");
+    wait_for(&mut app, "Ready");
+    app.state_mut().type_message("count");
+    app.run();
+    click(&mut app, "Send");
+    wait_for(&mut app, "Row 80.");
+    let mut turn = |x: f32, y: f32| {
+        let before = app.get_by_label("Row 80.").rect().top();
+        app.event(Event::PointerMoved(pos2(x, y)));
+        app.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, 60.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        app.run();
+        app.get_by_label("Row 80.").rect().top() - before
+    };
+    // Over the text, the title, the message box and the margin, but not the sidebar.
+    for (x, y) in [
+        (680.0, 400.0),
+        (680.0, 30.0),
+        (680.0, 820.0),
+        (264.0, 400.0),
+    ] {
+        assert!(turn(x, y) > 20.0, "at {x}, {y}");
+    }
+    assert_eq!(turn(100.0, 400.0), 0.0);
 }
 
 #[test]
@@ -316,4 +432,86 @@ fn sets_up_tools_and_lists_services() {
     assert!(paths.servers().is_empty());
     let config = std::fs::read_to_string(paths.home.join("config.toml")).unwrap();
     assert!(config.contains("# my note"));
+}
+
+#[test]
+fn makes_changes_and_converts_documents() {
+    let (_, paths) = open("documents", "http://127.0.0.1:9");
+    let work = paths.home.join("work");
+    let look = format!("documents = '{}'\n", work.display());
+    std::fs::write(paths.home.join("desktop.toml"), look).unwrap();
+    std::fs::write(work.join("holiday.txt"), "sun").unwrap();
+    let mut app = Harness::builder()
+        .with_size([1100.0, 900.0])
+        .with_max_steps(20)
+        .build_ui_state(
+            |ui, app: &mut Desktop| app.show(ui),
+            Desktop::new(paths.clone()),
+        );
+    app.run();
+    click(&mut app, "Documents");
+    wait_for(&mut app, "holiday.txt");
+
+    click(&mut app, "New document");
+    click(&mut app, "Create");
+    wait_for(&mut app, "Enter a name for the file.");
+    fill(&mut app, "Name", "Script");
+    click(&mut app, "Create");
+    wait_for(&mut app, "Script.docx");
+    wait_for(&mut app, "Text of the document");
+    let file = work.join("Script.docx");
+    assert!(
+        maax_documents::read(&file)
+            .unwrap()
+            .text
+            .starts_with("# Script")
+    );
+
+    app.get_by_label("Text of the document").focus();
+    app.run();
+    app.get_by_label("Text of the document")
+        .type_text("Buy tea. ");
+    app.run();
+    wait_for(&mut app, "Not saved");
+    // Leaving asks first.
+    click(&mut app, "Back");
+    wait_for(&mut app, "Save your changes?");
+    click(&mut app, "Cancel");
+    click(&mut app, "Save");
+    wait_for(&mut app, "Saved");
+    assert!(
+        maax_documents::read(&file)
+            .unwrap()
+            .text
+            .contains("Buy tea.")
+    );
+
+    click(&mut app, "Replace...");
+    fill(&mut app, "Find", "tea");
+    fill(&mut app, "Replace with", "coffee");
+    click(&mut app, "Replace all");
+    wait_for(&mut app, "Replaced 1 times. Not saved yet");
+    click(&mut app, "Save");
+    wait_for(&mut app, "Saved");
+
+    click(&mut app, "More");
+    click(&mut app, "Convert...");
+    click(&mut app, "PDF");
+    click(&mut app, "Convert");
+    wait_for(&mut app, "Created Script.pdf");
+    let pdf = maax_documents::read(&work.join("Script.pdf")).unwrap();
+    assert!(pdf.text.contains("Buy coffee."), "{}", pdf.text);
+
+    click(&mut app, "More");
+    click(&mut app, "Earlier versions...");
+    wait_for(&mut app, "Replaced just now");
+}
+
+#[test]
+fn explains_how_to_get_a_telegram_bot() {
+    let (mut app, _) = open("bot", "http://127.0.0.1:9");
+    app.run();
+    click(&mut app, "Settings");
+    click(&mut app, "Telegram");
+    wait_for(&mut app, "Make a bot of your own");
 }

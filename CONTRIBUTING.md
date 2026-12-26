@@ -55,7 +55,7 @@ To keep your own settings out of your experiments, set `MAAX_HOME` to an empty f
 
 ## Test
 
-Run these in each folder you changed (`cli`, `desktop` or `installer`). GitHub runs
+Run these in each folder you changed (`documents`, `cli`, `desktop` or `installer`). GitHub runs
 the same checks on Windows, macOS and Linux for every pull request.
 
 ```sh
@@ -79,7 +79,10 @@ builds only on Windows.
 | `cli/src/tui/` | The full-screen terminal interface |
 | `cli/src/serve.rs` | What the app talks to: one JSON message per line |
 | `cli/src/mcp.rs`, `cli/src/acp.rs` | Tools from other programs, and use in editors |
+| `cli/src/telegram.rs` | The Telegram bot |
 | `desktop/src/view.rs` | The screens of the app |
+| `desktop/src/documents.rs` | The Documents page |
+| `documents/src/` | One file for each kind of document |
 
 ## Rules for code
 

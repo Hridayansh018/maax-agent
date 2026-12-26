@@ -1,18 +1,21 @@
 //! What the app knows and does. `view` draws it.
 
+use crate::attached::Attached;
+use crate::bot::Bot;
 use crate::data::{Agent, Api, Look, Model, Paths, Result, Server, Service, Session, TOOLS};
+use crate::documents::{Documents, Wish};
 use crate::link::{Running, Start, State};
-use crate::picture::Picture;
 use crate::theme;
-use eframe::egui::{Context, TextureHandle, Ui};
+use eframe::egui::{Context, TextureHandle, Ui, ViewportCommand};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-pub const MAX_PICTURES: usize = 8;
+pub const MAX_FILES: usize = 8;
 
 #[derive(PartialEq, Clone, Copy)]
 pub enum Page {
     Chat,
+    Documents,
     History,
     Settings,
 }
@@ -22,6 +25,7 @@ pub enum Tab {
     Services,
     Models,
     Tools,
+    Telegram,
     Look,
 }
 
@@ -115,12 +119,16 @@ pub struct Desktop {
     pub(crate) busy: Option<&'static str>,
     pub(crate) status: String,
     pub(crate) search: String,
+    pub(crate) documents: Documents,
+    pub(crate) bot: Bot,
     answers: (Sender<Answer>, Receiver<Answer>),
     dressed: bool,
 }
 
 impl Desktop {
     pub fn new(paths: Paths) -> Self {
+        let look = paths.look();
+        let documents = Documents::new(&paths, look.documents.clone());
         let mut app = Self {
             page: Page::Chat,
             tab: Tab::Services,
@@ -133,7 +141,9 @@ impl Desktop {
             servers: Vec::new(),
             browser_use: false,
             computer_use: false,
-            look: paths.look(),
+            look,
+            documents,
+            bot: Bot::default(),
             logo: None,
             dialog: None,
             problem: None,
@@ -204,7 +214,13 @@ impl Desktop {
             }
             None => {
                 let name = title(session);
-                self.start(Start::Session(session.id.clone(), name), ctx);
+                // Chats from before 0.2 could only talk. Nobody chose that, so they
+                // get the tools now. Those still ask first.
+                let start = match session.plain {
+                    true => Start::Upgrade(session.id.clone(), name),
+                    false => Start::Session(session.id.clone(), name),
+                };
+                self.start(start, ctx);
             }
         }
     }
@@ -388,6 +404,31 @@ impl Desktop {
         }
     }
 
+    /// What the Documents page wants from the rest of the app.
+    pub(crate) fn grant(&mut self, ctx: &Context) {
+        for wish in std::mem::take(&mut self.documents.wishes) {
+            match wish {
+                Wish::Folder(folder) => {
+                    self.look.documents = Some(folder);
+                    let _ = self.paths.save_look(&self.look);
+                }
+                Wish::Ask(path) => {
+                    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+                        continue;
+                    };
+                    self.start(Start::Chat(folder.to_path_buf()), ctx);
+                    self.type_message(&format!("About {}: ", name.to_string_lossy()));
+                }
+            }
+        }
+    }
+
+    /// Opens a document on the Documents page.
+    pub fn open_document(&mut self, path: &Path, ctx: &Context) {
+        self.page = Page::Documents;
+        self.documents.open(path, ctx);
+    }
+
     // --- For the start of the program, and tests ---
 
     /// Starts a chat in a folder.
@@ -398,11 +439,11 @@ impl Desktop {
         }
     }
 
-    /// Attaches a picture to the open chat's next message.
+    /// Attaches a file to the open chat's next message.
     pub fn attach(&mut self, path: &Path, ctx: &Context) {
         if let Some(agent) = self.running.get_mut(self.selected) {
-            match Picture::open(path, ctx) {
-                Ok(picture) => agent.pictures.push(picture),
+            match Attached::open(path, ctx) {
+                Ok(file) => agent.attached.push(file),
                 Err(error) => self.problem = Some(error.to_string()),
             }
         }
@@ -422,9 +463,14 @@ impl Desktop {
             theme::fonts(ui.ctx(), self.look.font.as_deref());
             self.dressed = true;
             self.logo = crate::view::logo(ui.ctx());
+            if self.look.telegram {
+                let ctx = ui.ctx().clone();
+                self.bot.start(&self.paths, &self.documents.folder, &ctx);
+            }
             ui.ctx().request_repaint();
             return;
         }
+        self.bot.update();
         let mut answered = false;
         for agent in &mut self.running {
             answered |= agent.update();
@@ -434,6 +480,11 @@ impl Desktop {
         }
         self.collect(&ui.ctx().clone());
         self.draw(ui);
+        self.grant(&ui.ctx().clone());
+        if ui.input(|i| i.viewport().close_requested()) && self.documents.holds() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
+            self.page = Page::Documents;
+        }
     }
 }
 

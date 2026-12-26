@@ -1,7 +1,7 @@
 //! One running agent: a `maax serve` process that exchanges JSON lines.
 
+use crate::attached::Attached;
 use crate::data::{Paths, Result};
-use crate::picture::Picture;
 use eframe::egui::Context;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -10,7 +10,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 pub enum Entry {
-    User(String, Vec<Picture>),
+    User(String, Vec<Attached>),
     Agent(String),
     Note(String),
     Error(String),
@@ -48,8 +48,6 @@ pub struct Running {
     pub entries: Vec<Entry>,
     pub state: State,
     pub draft: String,
-    /// A chat with the AI alone, without a folder or tools.
-    pub plain: bool,
     /// The APIs it can use: name and model.
     pub models: Vec<(String, String)>,
     /// The API to use, or all active ones in order.
@@ -61,7 +59,7 @@ pub struct Running {
     pub limit: Option<u64>,
     limits: Vec<(String, u64)>,
     /// To be sent with the next message.
-    pub pictures: Vec<Picture>,
+    pub attached: Vec<Attached>,
     child: Child,
     stdin: Option<ChildStdin>,
     lines: Receiver<Line>,
@@ -70,10 +68,12 @@ pub struct Running {
 pub enum Start {
     Agent(String),
     Chat(PathBuf),
-    /// The AI alone.
-    Plain,
+    /// A chat without a project. It has all tools, and a folder of its own.
+    Open,
     /// A saved session: its id and the name to show.
     Session(String, String),
+    /// The same for a chat that could only talk: from now on it has tools.
+    Upgrade(String, String),
 }
 
 impl Running {
@@ -89,9 +89,15 @@ impl Running {
                 command.current_dir(&folder);
                 ("Chat".to_string(), folder)
             }
-            Start::Plain => {
-                command.arg("--no-tools");
-                ("AI chat".to_string(), PathBuf::new())
+            Start::Open => {
+                let folder = paths.workspace()?;
+                command.current_dir(&folder);
+                ("AI chat".to_string(), folder)
+            }
+            Start::Upgrade(id, name) => {
+                let folder = paths.workspace()?;
+                command.args(["--session", &id, "--folder"]).arg(&folder);
+                (name, folder)
             }
             Start::Session(id, name) => {
                 command.args(["--session", &id]);
@@ -130,8 +136,7 @@ impl Running {
             entries: Vec::new(),
             state: State::Starting,
             draft: String::new(),
-            pictures: Vec::new(),
-            plain: false,
+            attached: Vec::new(),
             models: Vec::new(),
             model: None,
             answered: None,
@@ -166,7 +171,6 @@ impl Running {
                     self.state = State::Ready;
                     self.session = Some(text("session"));
                     self.folder = text("folder").into();
-                    self.plain = message["plain"] == true;
                     self.model = message["backend"].as_str().map(String::from);
                     self.read_models(&message);
                     for old in message["history"].as_array().into_iter().flatten() {
@@ -245,17 +249,21 @@ impl Running {
 
     pub fn send_draft(&mut self) {
         let mut text = self.draft.trim().to_string();
-        if self.state != State::Ready || (text.is_empty() && self.pictures.is_empty()) {
+        if self.state != State::Ready || (text.is_empty() && self.attached.is_empty()) {
             return;
         }
         if text.is_empty() {
-            text = "What is in this image?".into();
+            let pictures = self.attached.iter().all(|f| f.preview.is_some());
+            text = match pictures {
+                true => "What is in this image?".into(),
+                false => "What is in this file?".into(),
+            };
         }
         self.draft.clear();
         self.state = State::Working;
-        let pictures = std::mem::take(&mut self.pictures);
+        let pictures = std::mem::take(&mut self.attached);
         let files: Vec<_> = pictures.iter().map(|p| p.path.to_string_lossy()).collect();
-        self.write(json!({"type": "message", "text": text, "images": files}));
+        self.write(json!({"type": "message", "text": text, "files": files}));
         self.entries.push(Entry::User(text, pictures));
     }
 
@@ -292,7 +300,7 @@ impl Running {
     fn discard_sent(&self) {
         for entry in &self.entries {
             if let Entry::User(_, pictures) = entry {
-                pictures.iter().for_each(Picture::discard);
+                pictures.iter().for_each(Attached::discard);
             }
         }
     }
@@ -310,22 +318,7 @@ impl Running {
         if self.stdin.is_none() {
             return;
         }
-        let pid = self.child.id().to_string();
-        let mut killer = if cfg!(windows) {
-            let mut c = Command::new("taskkill");
-            c.args(["/T", "/F", "/PID", &pid]);
-            c
-        } else {
-            let mut c = Command::new("kill");
-            c.args(["-KILL", "--", &format!("-{pid}")]);
-            c
-        };
-        hide_window(&mut killer);
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = killer.stdout(Stdio::null()).stderr(Stdio::null()).status();
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
+        end(&mut self.child);
         self.stdin = None;
         self.state = State::Stopped;
         self.expire_approvals();
@@ -336,7 +329,7 @@ impl Drop for Running {
     fn drop(&mut self) {
         self.stop();
         self.discard_sent();
-        self.pictures.iter().for_each(Picture::discard);
+        self.attached.iter().for_each(Attached::discard);
     }
 }
 
@@ -363,6 +356,26 @@ fn read(
             ctx.request_repaint();
         }
     });
+}
+
+/// Ends a program and everything it started.
+pub fn end(child: &mut Child) {
+    let pid = child.id().to_string();
+    let mut killer = if cfg!(windows) {
+        let mut c = Command::new("taskkill");
+        c.args(["/T", "/F", "/PID", &pid]);
+        c
+    } else {
+        let mut c = Command::new("kill");
+        c.args(["-KILL", "--", &format!("-{pid}")]);
+        c
+    };
+    hide_window(&mut killer);
+    if matches!(child.try_wait(), Ok(None)) {
+        let _ = killer.stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let _ = child.kill();
+    }
+    let _ = child.wait();
 }
 
 /// Stops Windows from flashing a console window for each program.

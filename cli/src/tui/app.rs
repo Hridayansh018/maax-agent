@@ -4,6 +4,7 @@
 use super::input::Editor;
 use crate::config::Config;
 use crate::connectors::{self, Connector, Model};
+use crate::documents::{self, Doc};
 use crate::store::{Choices, Profile, Session};
 use crate::tools::visible;
 use crate::{media, process};
@@ -14,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-pub const COMMANDS: [(&str, &str, &str); 24] = [
+pub const COMMANDS: [(&str, &str, &str); 27] = [
     ("help", "", "Show the commands and keys"),
     (
         "connect",
@@ -52,7 +53,14 @@ pub const COMMANDS: [(&str, &str, &str); 24] = [
         "[on|off]",
         "Let the agent use your screen, mouse and keyboard",
     ),
+    ("telegram", "", "Use MaaX from your phone"),
     ("status", "", "Check which models are live"),
+    (
+        "doc",
+        "[ACTION]",
+        "Create, read, change and convert documents",
+    ),
+    ("file", "FILE", "Attach a document or another file"),
     ("image", "FILE", "Attach an image"),
     ("paste", "", "Attach the image you copied"),
     ("copy", "", "Copy the last answer"),
@@ -243,7 +251,7 @@ pub struct App {
     /// Suggestions stay closed until the text changes.
     dismissed: Option<String>,
     pub scroll: usize,
-    pub images: Vec<PathBuf>,
+    pub attached: Vec<PathBuf>,
     pub folder: PathBuf,
     pub agent: Option<String>,
     pub usage: Usage,
@@ -287,7 +295,7 @@ impl App {
             suggestion: 0,
             dismissed: None,
             scroll: 0,
-            images: Vec::new(),
+            attached: Vec::new(),
             folder: PathBuf::new(),
             agent: None,
             usage: Usage::default(),
@@ -959,7 +967,7 @@ impl App {
 
     fn send(&mut self) {
         let text = self.input.text().trim().to_string();
-        if text.is_empty() && self.images.is_empty() {
+        if text.is_empty() && self.attached.is_empty() {
             return;
         }
         if let Some(command) = text.strip_prefix('/') {
@@ -987,23 +995,24 @@ impl App {
         self.input.take();
         for path in mentioned(&text) {
             let path = self.folder.join(path);
-            if is_image(&path) && path.is_file() && !self.images.contains(&path) {
-                self.images.push(path);
+            if is_image(&path) && path.is_file() && !self.attached.contains(&path) {
+                self.attached.push(path);
             }
         }
-        let images = std::mem::take(&mut self.images);
-        let text = if text.is_empty() {
-            "What is in this image?".into()
-        } else {
-            text
+        let files = std::mem::take(&mut self.attached);
+        let text = match text.is_empty() {
+            true if files.iter().all(|f| is_image(f)) => "What is in this image?".into(),
+            true => "What is in this file?".into(),
+            false => text,
         };
         let mut shown = text.clone();
-        for image in &images {
-            shown += &format!("\n[image: {}]", file_name(image));
+        for file in &files {
+            let kind = if is_image(file) { "image" } else { "file" };
+            shown += &format!("\n[{kind}: {}]", file_name(file));
         }
-        let images: Vec<_> = images.iter().map(|i| i.to_string_lossy()).collect();
+        let files: Vec<_> = files.iter().map(|f| f.to_string_lossy()).collect();
         self.outbox
-            .push(json!({"type": "message", "text": text, "images": images}));
+            .push(json!({"type": "message", "text": text, "files": files}));
         self.push(Entry::User(shown));
         self.scroll = 0;
         self.work();
@@ -1052,8 +1061,11 @@ impl App {
             "version",
             "quit",
             "exit",
+            "file",
             "image",
             "paste",
+            "doc",
+            "telegram",
         ];
         if self.busy() && !anytime.contains(&name) {
             self.flash("Wait for the answer, or press Esc to stop it");
@@ -1082,7 +1094,7 @@ impl App {
                 self.work();
             }
             "clear" => {
-                self.images.clear();
+                self.attached.clear();
                 self.outbox.push(json!({"type": "clear"}));
                 self.state = State::Starting;
             }
@@ -1099,6 +1111,19 @@ impl App {
                 self.flash("Add a file name, for example /image photo.jpg");
                 return false;
             }
+            "telegram" => self.note(
+                "MaaX can answer you in Telegram while it runs on this PC:\n\
+                 1. In Telegram, ask @BotFather for a new bot. It gives you a token.\n\
+                 2. In a terminal, run: maax telegram connect\n\
+                 3. Then run: maax telegram\n\
+                 It shows a code, so that the bot answers only you.",
+            ),
+            "doc" => self.document(rest),
+            "file" if rest.is_empty() => {
+                self.flash("Add a file name, for example /file report.pdf");
+                return false;
+            }
+            "file" => self.attach_file(rest.trim_matches('"')),
             "image" => self.attach(rest.trim_matches('"')),
             "paste" => self.paste_image(),
             "copy" => self.copy_answer(),
@@ -1166,12 +1191,59 @@ impl App {
         true
     }
 
+    /// The same as `maax doc`, in the folder of this chat.
+    fn document(&mut self, rest: &str) {
+        #[derive(clap::Parser)]
+        #[command(name = "/doc", disable_help_subcommand = true)]
+        struct Line {
+            #[command(subcommand)]
+            action: Doc,
+        }
+        let mut words = vec!["/doc".to_string()];
+        words.extend(documents::split(rest));
+        if words.len() == 1 {
+            words.push("list".into());
+        }
+        let action = match <Line as clap::Parser>::try_parse_from(words) {
+            Ok(line) => line.action,
+            Err(error) => {
+                let text = error.to_string();
+                return match error.use_stderr() {
+                    true => self.error(text.trim().trim_start_matches("error: ")),
+                    false => self.push(Entry::Output(text.trim().into())),
+                };
+            }
+        };
+        self.files = None;
+        let folder = self.folder.clone();
+        self.push(Entry::User(format!("/doc {rest}").trim_end().into()));
+        self.work_beside("Working on documents", move || {
+            Job::Show(match documents::run(&action, &folder) {
+                Ok(text) => Entry::Output(visible(&text)),
+                Err(error) => Entry::Error(format!("{error:#}")),
+            })
+        });
+    }
+
+    fn attach_file(&mut self, name: &str) {
+        let path = self.folder.join(name);
+        if is_image(&path) {
+            return self.attach(name);
+        }
+        if !path.is_file() {
+            return self.error(format!("There is no file {}", path.display()));
+        }
+        let name = file_name(&path);
+        self.flash(format!("Attached {name}. Now type your question"));
+        self.attached.push(path);
+    }
+
     fn attach(&mut self, name: &str) {
         let path = self.folder.join(name);
         match media::Picture::open(&path) {
             Ok(picture) => {
                 self.flash(format!("Attached {}. Now type your question", picture.name));
-                self.images.push(path);
+                self.attached.push(path);
             }
             Err(error) => self.error(format!("{error:#}")),
         }
@@ -1202,7 +1274,7 @@ impl App {
             .is_some_and(|image| image.save(&path).is_ok());
         if saved {
             self.pasted.push(path.clone());
-            self.images.push(path);
+            self.attached.push(path);
             self.flash("Attached the copied image. Now type your question");
         } else {
             self.error("The copied image cannot be read.");
@@ -1471,7 +1543,7 @@ impl App {
             KeyCode::Char('w') if command => self.input.delete_word(),
             KeyCode::Char(c) if !command => self.input.insert(&c.to_string()),
             KeyCode::Backspace if command => self.input.delete_word(),
-            KeyCode::Backspace if self.input.is_empty() => drop(self.images.pop()),
+            KeyCode::Backspace if self.input.is_empty() => drop(self.attached.pop()),
             KeyCode::Backspace => self.input.backspace(),
             KeyCode::Delete => self.input.delete(),
             KeyCode::Left => self.input.left(),

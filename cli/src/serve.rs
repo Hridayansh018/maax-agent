@@ -1,6 +1,6 @@
 //! `maax serve`: the agent for other programs, as JSON lines.
 //!
-//! In:  {"type":"message","text":..,"images":[paths]}
+//! In:  {"type":"message","text":..,"files":[paths]}   documents, pictures and other files
 //!      {"type":"approval","id":1,"decision":"yes"|"no"|"always"}
 //!      {"type":"model","backend":name|null}   use one backend, or all in order
 //!      {"type":"settings"}, {"type":"mcp"}, {"type":"clear"}, {"type":"compact"}, {"type":"status"}
@@ -9,8 +9,8 @@
 //! Progress notes go to standard error. Closing standard input ends the program.
 
 use crate::agent::{Agent, Event};
+use crate::attach;
 use crate::config::Config;
-use crate::media::Picture;
 use crate::store::Session;
 use crate::tools::Decision;
 use anyhow::{Result, bail};
@@ -26,8 +26,8 @@ enum Input {
     Message {
         text: String,
         /// Files the user attached.
-        #[serde(default)]
-        images: Vec<PathBuf>,
+        #[serde(default, alias = "images")]
+        files: Vec<PathBuf>,
     },
     Approval {
         id: u64,
@@ -138,11 +138,8 @@ pub fn run(mut agent: Agent, mut session: Session, config: Option<PathBuf>) -> R
 
 fn handle(input: Input, agent: &mut Agent, session: &mut Session) -> Result<()> {
     match input {
-        Input::Message { text, images } => {
-            let pictures = images
-                .iter()
-                .map(|i| Picture::open(i))
-                .collect::<Result<Vec<_>>>()?;
+        Input::Message { text, files } => {
+            let (text, pictures) = attach::gather(&text, &files, &mut agent.tools)?;
             let answer = agent.send(&text, &pictures)?;
             save(agent, session);
             send(json!({"type": "answer", "text": answer}));

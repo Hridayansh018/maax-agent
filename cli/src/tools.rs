@@ -6,6 +6,7 @@ use crate::browser::{self, Browser};
 #[cfg(feature = "computer")]
 use crate::computer::Computer;
 use crate::config::{self, Config};
+use crate::documents;
 use crate::mcp::Mcp;
 use crate::media::{self, Picture};
 use crate::pipeline::Pipeline;
@@ -22,6 +23,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 const MAX_OUTPUT: usize = 20_000;
+/// Starts the key of an approval to read a whole folder.
+const READ_IN: &str = "read-in:";
 
 /// The answer to a request for approval.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -41,7 +44,7 @@ fn definitions() -> Value {
             "parameters": {"type": "object", "properties": properties, "required": required}}})
     }
     let text = |about: &str| json!({"type": "string", "description": about});
-    json!([
+    let mut all = json!([
         tool(
             "read_file",
             "Read a text file. Long files are cut; use offset to continue.",
@@ -80,6 +83,12 @@ fn definitions() -> Value {
             json!({"path": text("File path"), "old": text("Exact text to replace"),
                 "new": text("Replacement text")}),
             &["path", "old", "new"]
+        ),
+        tool(
+            "send_file",
+            "Send a file to the user's phone.",
+            json!({"path": text("The file")}),
+            &["path"]
         ),
         tool(
             "run_command",
@@ -154,7 +163,12 @@ fn definitions() -> Value {
                     "additionalProperties": {"type": "string"}}}),
             &["path"]
         ),
-    ])
+    ]);
+    if let Some(all) = all.as_array_mut() {
+        let documents = documents::definitions().into_iter();
+        all.extend(documents.map(|(name, about, args, needed)| tool(name, about, args, needed)));
+    }
+    all
 }
 
 pub struct Tools {
@@ -182,6 +196,8 @@ pub struct Tools {
     pub spent: (u64, u64),
     /// Pictures the model asked to see, to be sent with the next request.
     pub pictures: Vec<Picture>,
+    /// Files to send to the user, where that is possible.
+    pub outbox: Option<Vec<PathBuf>>,
 }
 
 impl Tools {
@@ -207,6 +223,7 @@ impl Tools {
             backend: None,
             stop: Arc::default(),
             spent: (0, 0),
+            outbox: None,
         })
     }
 
@@ -236,7 +253,7 @@ impl Tools {
     pub fn allow_only(&mut self, names: Vec<String>) -> Result<()> {
         let known = definitions();
         let mut known: Vec<&str> = tool_names(&known).collect();
-        known.extend(["browser", "computer", "mcp"]);
+        known.extend(["browser", "computer", "document", "mcp"]);
         if let Some(wrong) = names.iter().find(|n| !known.contains(&n.as_str())) {
             bail!(
                 "there is no tool named '{wrong}'; the tools are {}",
@@ -270,6 +287,7 @@ impl Tools {
                     && (self.browser_use || !name.starts_with("browser_"))
                     && (self.computer_use || !name.starts_with("computer_"))
                     && !(self.helper && name == "run_agent")
+                    && (self.outbox.is_some() || name != "send_file")
             });
             if self.is_allowed("mcp__") {
                 list.extend(self.mcp.definitions().cloned());
@@ -364,6 +382,15 @@ impl Tools {
                 std::fs::write(&path, text.replacen(old, new, 1))?;
                 Ok("Edited".into())
             }
+            "send_file" => {
+                let path = self.readable(arg("path")?)?;
+                if !path.is_file() {
+                    bail!("there is no file {}", path.display());
+                }
+                let outbox = self.outbox.as_mut();
+                outbox.context("files cannot be sent here")?.push(path);
+                Ok("It is sent together with your answer.".into())
+            }
             "run_command" => {
                 let line = arg("command")?;
                 let action = match risky(line) {
@@ -396,6 +423,7 @@ impl Tools {
                 let folder = pipeline.run(&plain(&self.root), backends, &self.hidden_vars)?;
                 Ok(format!("Finished. Results are in {}", folder.display()))
             }
+            name if name.starts_with("document_") => self.document(name, args),
             "run_agent" => {
                 let name = args["agent"].as_str().filter(|a| !a.trim().is_empty());
                 self.help(arg("task")?, name, backends)
@@ -454,6 +482,106 @@ impl Tools {
         self.spent.0 += helper.usage.input;
         self.spent.1 += helper.usage.output;
         result
+    }
+
+    fn document(&mut self, name: &str, args: &Value) -> Result<String> {
+        let arg = |key: &str| {
+            args[key]
+                .as_str()
+                .with_context(|| format!("missing text argument '{key}'"))
+        };
+        let desk = documents::desk();
+        match name {
+            "document_read" => {
+                let path = self.readable(arg("path")?)?;
+                if let Some(page) = args["look"].as_u64() {
+                    let paper = maax_documents::Paper::open(&path)?;
+                    let picture = paper.render(page as usize, 1200)?;
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let label = format!("{name}, page {page} of {}", paper.count());
+                    self.pictures.push(Picture::from_image(&label, picture)?);
+                    return Ok("The page follows in the next message.".into());
+                }
+                let start = args["start"].as_u64().unwrap_or(0) as usize;
+                let text = documents::describe(&path)?;
+                Ok(text.chars().skip(start).collect())
+            }
+            "document_create" => {
+                let (path, content) = (self.locate(arg("path")?).0, arg("content")?);
+                if maax_documents::Kind::of(&path).is_some_and(|k| k.is_paged()) {
+                    self.may_use_pictures(&path, content)?;
+                }
+                let verb = if path.exists() { "Replace" } else { "Create" };
+                let action = format!("{verb} {}", path.display());
+                self.approve(&self.write_key(&path), &action, &preview(content))?;
+                desk.write(&path, content)?;
+                Ok(format!("{verb}d {}", path.display()))
+            }
+            "document_edit" => {
+                let path = self.readable(arg("path")?)?;
+                let (edit, detail) = documents::requested(args)?;
+                if let Some(text) = &edit.append {
+                    self.may_use_pictures(&path, text)?;
+                }
+                let other = args["save_as"].as_str().filter(|p| !p.is_empty());
+                let to = other.map(|p| self.locate(p).0);
+                let target = to.as_ref().unwrap_or(&path);
+                let action = match &to {
+                    Some(to) if to.exists() => format!("Replace {}", to.display()),
+                    Some(to) => format!("Create {}", to.display()),
+                    None => format!("Change {}", path.display()),
+                };
+                self.approve(&self.write_key(target), &action, &detail)?;
+                desk.edit(&path, &edit, to.as_deref())
+            }
+            "document_convert" => {
+                let given = match &args["from"] {
+                    Value::String(one) => vec![one.as_str()],
+                    list => list
+                        .as_array()
+                        .context("missing 'from'")?
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect(),
+                };
+                let mut from = Vec::new();
+                for name in given {
+                    let path = self.readable(name)?;
+                    // Markdown can point to pictures anywhere.
+                    if maax_documents::Kind::of(&path) == Some(maax_documents::Kind::Markdown) {
+                        let text = std::fs::read_to_string(&path)?;
+                        self.may_use_pictures(&path, &text)?;
+                    }
+                    from.push(path);
+                }
+                let to = self.locate(arg("to")?).0;
+                let verb = if to.exists() { "Replace" } else { "Create" };
+                let names: Vec<_> = from.iter().map(|p| p.display().to_string()).collect();
+                let detail = format!("from {}", names.join(", "));
+                let action = format!("{verb} {}", to.display());
+                self.approve(&self.write_key(&to), &action, &detail)?;
+                let files = match from.as_slice() {
+                    [] => bail!("give at least one file"),
+                    [one] => desk.convert(one, &to)?,
+                    many => {
+                        desk.join(many, &to)?;
+                        vec![to]
+                    }
+                };
+                let names: Vec<_> = files.iter().map(|f| f.display().to_string()).collect();
+                Ok(format!("Created {}", names.join(", ")))
+            }
+            _ => bail!("there is no tool named '{name}'"),
+        }
+    }
+
+    /// A picture that goes into a document is read like any other file.
+    fn may_use_pictures(&mut self, document: &Path, text: &str) -> Result<()> {
+        let folder = document.parent().unwrap_or(Path::new(""));
+        for name in maax_documents::pictures_of(text) {
+            self.readable(&folder.join(name).to_string_lossy())?;
+        }
+        Ok(())
     }
 
     fn browse(&mut self, name: &str, args: &Value) -> Result<String> {
@@ -599,15 +727,41 @@ impl Tools {
     /// Reading is free inside the working folder, except for likely secrets.
     fn readable(&mut self, raw: &str) -> Result<PathBuf> {
         let (path, inside) = self.locate(raw);
-        if !inside || secret(&path) {
-            let shown = path.display().to_string();
-            self.approve(
-                &format!("read:{shown}"),
-                "Read and send to the AI model",
-                &shown,
-            )?;
+        let shown = path.display().to_string();
+        let action = "Read and send to the AI model";
+        if secret(&path) {
+            self.approve(&format!("read:{shown}"), action, &shown)?;
+        } else if !inside && !self.may_read(&path) {
+            // "Always" covers the folder, or a project would ask for every file. A
+            // whole drive is too much for one answer.
+            let folder = if path.is_dir() {
+                Some(path.as_path())
+            } else {
+                path.parent()
+            };
+            let key = match folder.filter(|f| f.parent().is_some()) {
+                Some(folder) => format!("{READ_IN}{}", folder.display()),
+                None => format!("read:{shown}"),
+            };
+            self.approve(&key, action, &shown)?;
         }
         Ok(path)
+    }
+
+    /// Allows reading one file that the user handed over.
+    pub fn trust(&mut self, file: &Path) {
+        let (path, _) = self.locate(&file.to_string_lossy());
+        self.remembered
+            .insert(format!("{READ_IN}{}", path.display()));
+    }
+
+    /// Whether the user always allows reading in a folder that holds this file.
+    fn may_read(&self, path: &Path) -> bool {
+        let folders = self
+            .remembered
+            .iter()
+            .filter_map(|k| k.strip_prefix(READ_IN));
+        folders.into_iter().any(|f| path.starts_with(f))
     }
 
     fn approve(&mut self, key: &str, action: &str, detail: &str) -> Result<()> {
@@ -615,7 +769,12 @@ impl Tools {
             eprintln!("[maax] {}", visible(action));
             return Ok(());
         }
-        let always = if key == "write" {
+        let reading = key
+            .strip_prefix(READ_IN)
+            .map(|folder| format!("reading in {}", visible(folder)));
+        let always = if let Some(reading) = &reading {
+            reading
+        } else if key == "write" {
             "all file changes in this folder"
         } else if key.starts_with("site:") || key.starts_with("use-site:") {
             "this site"
@@ -661,6 +820,7 @@ fn tool_names(definitions: &Value) -> impl Iterator<Item = &str> {
 pub fn summary(arguments: &str) -> String {
     let args: Value = serde_json::from_str(arguments).unwrap_or_default();
     let main = args["path"].as_str().or(args["command"].as_str());
+    let main = main.or(args["to"].as_str());
     let line = main.unwrap_or("").lines().next().unwrap_or("");
     visible(&line.chars().take(100).collect::<String>())
 }
@@ -699,7 +859,9 @@ fn guarded(path: &Path) -> bool {
         path.components()
             .any(|c| c.as_os_str().eq_ignore_ascii_case(wanted))
     };
-    let settings = config::home().is_ok_and(|home| path.starts_with(home));
+    // MaaX's own settings, but not the folder where chats without a project work.
+    let settings = config::home()
+        .is_ok_and(|home| path.starts_with(&home) && !path.starts_with(home.join("workspace")));
     settings
         || secret(path)
         || [".git", ".vscode", ".idea", ".github", "agents.md"]
@@ -833,6 +995,34 @@ mod tests {
                 .write_key(&tools.locate("../other.txt").0)
                 .starts_with("write:")
         );
+    }
+
+    #[test]
+    fn always_reading_covers_the_folder_but_not_secrets() {
+        let dir = std::env::temp_dir().join(format!("maax-read-{}", std::process::id()));
+        let (work, other) = (dir.join("work"), dir.join("other"));
+        for folder in [&work, &other.join("deep"), &dir.join("other-one")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        let mut tools = Tools::new(&work, vec![], false).unwrap();
+        tools.ask = Box::new(move |_, detail, always| {
+            seen.borrow_mut()
+                .push((detail.to_string(), always.to_string()));
+            Decision::Always
+        });
+        let mut read = |path: PathBuf| tools.readable(path.to_str().unwrap()).unwrap();
+        read(other.clone());
+        read(other.join("a.txt"));
+        read(other.join("deep/b.txt"));
+        assert_eq!(asked.borrow().len(), 1);
+        assert!(asked.borrow()[0].1.starts_with("reading in "));
+        read(other.join(".env"));
+        read(dir.join("other-one/c.txt"));
+        assert_eq!(asked.borrow().len(), 3);
+        assert_eq!(asked.borrow()[1].1, "this exact action");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

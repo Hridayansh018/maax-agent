@@ -260,3 +260,32 @@ fn fits_every_window() {
     let shown = screen(&mut app, 100, 200);
     assert!(shown.contains("▀") && shown.contains("日"));
 }
+
+#[test]
+fn works_with_documents_in_the_chat() {
+    let folder = std::env::temp_dir().join(format!("maax-tui-doc-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut app = app();
+    let mut start = ready();
+    start["folder"] = json!(folder);
+    say(&mut app, start);
+    app.outbox.clear();
+    let mut run = |line: &str, wanted: &str| {
+        write(&mut app, line);
+        press(&mut app, KeyCode::Enter);
+        for _ in 0..200 {
+            app.collect_jobs();
+            if screen(&mut app, 100, 40).contains(wanted) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("'{wanted}' is missing:\n{}", screen(&mut app, 100, 40));
+    };
+    run("/doc new \"my list.md\" --text \"# Buy tea\"", "Created");
+    run("/doc", "my list.md  (Markdown");
+    run("/doc read \"my list.md\"", "Buy tea");
+    run("/doc read nothing.md", "cannot open");
+    run("/doc nonsense", "unrecognized subcommand");
+    std::fs::remove_dir_all(&folder).unwrap();
+}

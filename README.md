@@ -17,8 +17,8 @@ A desktop app and a terminal program, written in Rust.</p>
 
 ![The MaaX desktop app with a chat about a video plan](docs/images/chat.png)
 
-MaaX chats, edits files, runs commands, looks at images and videos, and drives
-video pipelines. You choose the AI models: connect Gemini, OpenRouter, Groq, your
+MaaX chats, edits files, runs commands, makes documents, looks at images and videos,
+and drives video pipelines. You can also write to it from your phone, through Telegram. You choose the AI models: connect Gemini, OpenRouter, Groq, your
 own Ollama server or any other API in the OpenAI format. When one fails or runs out
 of quota, MaaX tries the next.
 
@@ -29,6 +29,8 @@ of quota, MaaX tries the next.
 - [First steps](#first-steps)
 - [Connect AI models](#connect-ai-models)
 - [Commands](#commands)
+- [Documents](#documents)
+- [From your phone](#from-your-phone)
 - [Video pipelines](#video-pipelines)
 - [Tools and standards](#tools-and-standards)
 - [Safety and privacy](#safety-and-privacy)
@@ -41,18 +43,20 @@ of quota, MaaX tries the next.
 | | |
 |---|---|
 | **Work on files** | Reads, writes and edits files in the folder you choose |
+| **Make documents** | Creates, changes and converts Word, PDF, PowerPoint, Markdown and pictures |
 | **Run commands** | Shows you the command first, and marks risky ones |
-| **See** | Looks at images you attach, and at frames from videos |
+| **Read and see** | Attach PDF, Word, PowerPoint and text files, or images. It also looks at frames from videos |
 | **Make videos** | Runs pipelines step by step, and continues after a failure |
 | **Use a browser** | Opens and reads pages in a separate browser profile. Off by default |
 | **Use the computer** | Sees the screen and uses mouse and keyboard. Off by default |
 | **Share the work** | Gives parts of a large job to helper agents |
+| **Answer your phone** | Works on this PC while you write to your own Telegram bot |
 | **Fall back** | Moves on to the next model when one is busy or out of quota |
 
 ## Install
 
 Installers are on the [Releases page](https://github.com/Hridayansh018/maax-agent/releases).
-If nothing is listed there yet, [build it from the source](#from-the-source).
+You can also [build it from the source](#from-the-source).
 
 ### Windows
 
@@ -128,9 +132,11 @@ when you need it.
 ```sh
 maax                              # full-screen chat
 maax ask "explain src/main.rs"    # one question
-maax ask "what is this?" --image photo.jpg
+maax ask "what is this?" --file report.pdf
 maax status                       # which models answer right now?
 maax run short-video.toml         # run a pipeline
+maax doc convert plan.docx plan.pdf
+maax telegram                     # answer in Telegram
 ```
 
 In the chat, type `/` to see every command:
@@ -141,10 +147,54 @@ In the chat, type `/` to see every command:
 | `/model` | Switch between the models you have set up |
 | `/context`, `/compact` | See how full the context is, and make room |
 | `/clear`, `/resume` | Start a new chat, or continue an earlier one |
+| `/doc` | List, read, create, change and convert documents |
 | `/mcp`, `/browser`, `/computer` | Add tools, and turn them on or off |
 | `/help`, `/exit` | Show everything, or leave |
 
 The [terminal guide](cli/README.md) has the rest.
+
+## Documents
+
+Open **Documents** in the app, use `maax doc` in a terminal, or just ask: "Turn
+notes.md into slides and a PDF". It all happens on your PC, without Office.
+
+| Type | What works |
+|---|---|
+| Word (`.docx`), PDF, PowerPoint (`.pptx`) | Create from Markdown, read, change, add to, convert, join |
+| Markdown, text, CSV, web pages | Create and edit |
+| SVG | Create and edit, and draw as PNG, JPEG, ICO, WebP, GIF, BMP or PDF |
+| PNG, JPEG, ICO, WebP, GIF, BMP | Resize, cut, turn, flip, convert |
+
+- **Files MaaX made** keep their text inside, so you can edit them again at any time.
+- **Files from other programs** are changed in place, so their layout stays: replace
+  text, add to the end, or arrange slides and PDF pages. The text of such a PDF cannot
+  be replaced. Make a Word copy of its text instead, which loses the layout.
+- **Earlier versions** are kept each time MaaX changes a document. The last 20 of each
+  file are in the `versions` folder beside your settings.
+- Converting reads text, tables, lists, links and pictures. Fonts, columns, charts and
+  comments of files from other programs do not come along.
+
+```sh
+maax doc new plan.pptx --from notes.md
+maax doc edit report.docx --replace "2025" "2026"
+maax doc edit scan.pdf --pages 1,3-5 --turn 90 --to short.pdf
+maax doc convert logo.svg logo.ico
+maax doc join cover.pdf report.docx photo.jpg all.pdf
+```
+
+## From your phone
+
+MaaX can answer in Telegram while it runs on your PC.
+
+1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather). It gives you a
+   token for a bot of your own.
+2. In the app, paste it under **Settings > Telegram** and start the bot. In a terminal,
+   run `maax telegram connect`, and then `maax telegram`.
+3. Send the bot the code that MaaX shows. From then on it answers only you.
+
+You can send photos and files up to 20 MB, and get files back. Before MaaX changes
+files or runs commands, it asks with buttons in the chat. Telegram can read what you
+write to a bot, so do not send passwords.
 
 ## Video pipelines
 
@@ -194,6 +244,7 @@ renders a 30-second video, and lets a model check the result.
 |---|---|
 | [`cli/`](cli) | The agent itself, and the terminal program `maax` |
 | [`desktop/`](desktop) | The app, made with [egui](https://github.com/emilk/egui). It starts `maax serve` and talks to it |
+| [`documents/`](documents) | Reads and writes documents and pictures, for both programs |
 | [`installer/`](installer) | The Windows setup program |
 | [`packaging/`](packaging) | Scripts for the macOS and Linux packages |
 | [`docs/`](docs) | The website |
@@ -203,7 +254,7 @@ rules.
 
 ## Status
 
-MaaX is new: version 0.1.0. Things to know:
+MaaX is new: version 0.2.0. Things to know:
 
 - It is developed on Windows. Automatic tests also run on macOS and Linux, but few
   people have used it there yet.

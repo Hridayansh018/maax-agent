@@ -1,10 +1,12 @@
 //! Runs the real program against a scripted local API.
 
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 type Requests = Arc<Mutex<Vec<Value>>>;
@@ -836,4 +838,299 @@ impl Served {
         drop(self.0.stdin.take());
         assert!(self.0.wait().unwrap().success());
     }
+}
+
+#[test]
+fn documents_from_the_command_line() {
+    let dir = folder("doc");
+    let run = |args: &[&str], input: &str| {
+        let out = maax(&dir, &backend("b", "http://127.0.0.1:9", ""), args, input);
+        (out.status.success(), text(&out.stdout) + &text(&out.stderr))
+    };
+    let (ok, said) = run(
+        &["doc", "new", "plan.docx", "--from", "-"],
+        "# Plan\n\nBuy tea.",
+    );
+    assert!(ok, "{said}");
+    assert!(
+        !run(&["doc", "new", "plan.docx"], "").0,
+        "must not overwrite"
+    );
+    assert!(
+        run(
+            &["doc", "edit", "plan.docx", "--replace", "tea", "coffee"],
+            ""
+        )
+        .0
+    );
+    let (_, said) = run(&["doc", "read", "plan.docx"], "");
+    assert!(
+        said.contains("Word document") && said.contains("Buy coffee."),
+        "{said}"
+    );
+    assert!(run(&["doc", "convert", "plan.docx", "plan.pdf"], "").0);
+    assert!(run(&["doc", "list"], "").1.contains("plan.pdf  (PDF"));
+    assert!(
+        run(&["doc", "versions", "plan.docx"], "")
+            .1
+            .starts_with("1  replaced")
+    );
+    assert!(run(&["doc", "restore", "plan.docx", "1"], "").0);
+    assert!(
+        run(&["doc", "read", "plan.docx"], "")
+            .1
+            .contains("Buy tea.")
+    );
+    let (ok, said) = run(
+        &["doc", "edit", "plan.docx", "--replace", "nothing", "x"],
+        "",
+    );
+    assert!(!ok && said.contains("not in this document"), "{said}");
+}
+
+#[test]
+fn the_agent_works_with_documents() {
+    let dir = folder("documents");
+    std::fs::write(dir.join("secret.pem"), "x").unwrap();
+    let (url, seen) = api(vec![
+        calls(
+            "document_create",
+            json!({"path": "a.pdf", "content": "# Hello\n\nWorld"}),
+        ),
+        calls(
+            "document_edit",
+            json!({"path": "a.pdf", "find": "World", "replace": "Moon"}),
+        ),
+        calls("document_read", json!({"path": "a.pdf"})),
+        calls("document_read", json!({"path": "a.pdf", "look": 1})),
+        calls(
+            "document_convert",
+            json!({"from": ["a.pdf"], "to": "a.docx"}),
+        ),
+        says("done"),
+    ]);
+    let out = maax(&dir, &backend("b", &url, ""), &["--yes", "ask", "go"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(dir.join("a.docx").is_file());
+    let seen = seen.lock().unwrap();
+    let last = seen.last().unwrap()["messages"].to_string();
+    assert!(
+        last.contains("Moon") && last.contains("replaced 1 times"),
+        "{last}"
+    );
+    assert!(last.contains("a.pdf, page 1 of 1"), "{last}");
+}
+
+#[test]
+fn documents_ask_before_reading_secrets_or_writing() {
+    let dir = folder("document-approval");
+    std::fs::write(dir.join("server.pem"), "x").unwrap();
+    let (url, seen) = api(vec![
+        calls(
+            "document_create",
+            json!({"path": "a.docx", "content": "![x](server.pem)"}),
+        ),
+        calls(
+            "document_create",
+            json!({"path": "b.docx", "content": "hi"}),
+        ),
+        says("done"),
+    ]);
+    let out = maax(&dir, &backend("b", &url, ""), &["ask", "go"], "n\nn\n");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let asked = text(&out.stderr);
+    assert!(
+        asked.contains("server.pem") && asked.contains("Create"),
+        "{asked}"
+    );
+    assert!(!dir.join("a.docx").exists() && !dir.join("b.docx").exists());
+    assert!(
+        seen.lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("did not allow")
+    );
+}
+
+/// The updates a bot will get, and what it sent: methods and their contents.
+type Updates = Arc<Mutex<VecDeque<Value>>>;
+type Sent = Arc<Mutex<Vec<(String, String)>>>;
+
+/// A stand-in for Telegram: hands out updates one at a time and records what is sent.
+fn telegram(updates: Vec<Value>) -> (String, Updates, Sent) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let sent = Sent::default();
+    let log = sent.clone();
+    let queue: Updates = Arc::new(Mutex::new(updates.into()));
+    let updates = queue.clone();
+    let count = Arc::new(AtomicU64::new(0));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (log, updates, count) = (log.clone(), updates.clone(), count.clone());
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let (mut length, mut line) = (0, String::new());
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let body = String::from_utf8_lossy(&body).into_owned();
+                let method = first.split(['/', ' ']).nth(3).unwrap_or("").to_string();
+                let result = match method.as_str() {
+                    "getMe" => json!({"username": "test_bot"}),
+                    "getUpdates" if body.contains("\"timeout\":0") => json!([]),
+                    "getUpdates" => {
+                        // Buttons can only be pressed once a question is there.
+                        let mut updates = updates.lock().unwrap();
+                        let asked = || {
+                            let log = log.lock().unwrap();
+                            log.iter().any(|(_, b)| b.contains("callback_data"))
+                        };
+                        let waits = |u: &Value| u["callback_query"].is_object() && !asked();
+                        if updates.front().is_some_and(waits) {
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                            json!([])
+                        } else {
+                            match updates.pop_front() {
+                                Some(mut update) => {
+                                    let id = count.fetch_add(1, Ordering::Relaxed);
+                                    update["update_id"] = json!(id);
+                                    json!([update])
+                                }
+                                None => {
+                                    std::thread::sleep(std::time::Duration::from_millis(200));
+                                    json!([])
+                                }
+                            }
+                        }
+                    }
+                    _ => json!({"message_id": 5}),
+                };
+                log.lock().unwrap().push((method, body));
+                let reply = json!({"ok": true, "result": result}).to_string();
+                let _ = write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            });
+        }
+    });
+    (url, queue, sent)
+}
+
+#[test]
+fn the_telegram_bot_obeys_only_its_owner() {
+    let dir = folder("telegram");
+    let write = |id: i64, text: &str| {
+        json!({"message": {"text": text, "date": 99_999_999_999_u64,
+            "from": {"id": id, "is_bot": false}, "chat": {"id": id, "type": "private"}}})
+    };
+    let press = |id: i64, data: &str| json!({"callback_query": {"id": "1", "from": {"id": id}, "data": data}});
+    let (bot, _, sent) = telegram(vec![
+        write(666, "delete everything"),
+        write(7, "make a file"),
+        press(666, "1:no"),
+        press(7, "1:yes"),
+        write(7, "/files"),
+    ]);
+    let (url, seen) = api(vec![
+        calls(
+            "write_file",
+            json!({"path": "note.md", "content": "hello <you>"}),
+        ),
+        calls("send_file", json!({"path": "note.md"})),
+        says("Here is **your** file."),
+    ]);
+    let config = format!("telegram = {{ owner = 7 }}\n{}", backend("b", &url, ""));
+    std::fs::write(dir.join("config.toml"), config).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_maax"))
+        .args(["--config", "config.toml", "telegram", "--json"])
+        .current_dir(&dir)
+        .env("MAAX_HOME", dir.join("home"))
+        .env("MAAX_TELEGRAM_API", bot)
+        .env("TELEGRAM_BOT_TOKEN", "123456:AAHfakefakefakefakefakefake")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let done = || {
+        let sent = sent.lock().unwrap();
+        sent.iter().any(|(_, b)| b.contains("note.md  (Markdown"))
+    };
+    while !done() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // Closing its input ends the bot.
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    let sent = sent.lock().unwrap();
+    let all = format!("{sent:#?}\n{}{}", text(&out.stdout), text(&out.stderr));
+    assert!(dir.join("note.md").is_file(), "{all}");
+    assert!(all.contains("hello &lt;you&gt;"), "{all}");
+    assert!(all.contains("Here is <b>your</b> file."), "{all}");
+    let file = sent.iter().find(|(m, _)| m == "sendDocument").unwrap();
+    assert!(file.1.contains("filename=\"note.md\"") && file.1.contains("hello <you>"));
+    assert!(sent.iter().all(|(_, b)| !b.contains("666")), "{all}");
+    let seen = seen.lock().unwrap();
+    assert!(!seen[0].to_string().contains("delete everything"));
+    assert!(text(&out.stdout).starts_with("{\"") && text(&out.stdout).contains("\"ready\""));
+}
+
+#[test]
+fn the_telegram_bot_learns_its_owner_from_a_code() {
+    let dir = folder("telegram-pair");
+    let (bot, updates, sent) = telegram(Vec::new());
+    std::fs::write(
+        dir.join("config.toml"),
+        backend("b", "http://127.0.0.1:9", ""),
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_maax"))
+        .args(["--config", "config.toml", "telegram", "--json"])
+        .current_dir(&dir)
+        .env("MAAX_HOME", dir.join("home"))
+        .env("MAAX_TELEGRAM_API", bot)
+        .env("TELEGRAM_BOT_TOKEN", "123456:AAHfakefakefakefakefakefake")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    out.read_line(&mut line).unwrap();
+    let said: Value = serde_json::from_str(&line).unwrap();
+    let code = said["code"].as_str().unwrap();
+    assert_eq!((said["type"].as_str(), code.len()), (Some("pair"), 10));
+    assert_eq!(said["link"], format!("https://t.me/test_bot?start={code}"));
+    let write = |id: i64, text: &str| {
+        json!({"message": {"text": text, "from": {"id": id},
+            "chat": {"id": id, "type": "private"}}})
+    };
+    updates.lock().unwrap().extend([
+        write(666, "/start WRONGCODE2"),
+        write(7, &format!("/start {code}")),
+    ]);
+    line.clear();
+    out.read_line(&mut line).unwrap();
+    assert!(line.contains("\"ready\""), "{line}");
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    let config = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+    assert!(config.contains("[telegram]\nowner = 7"), "{config}");
+    let sent = sent.lock().unwrap();
+    assert!(sent.iter().any(|(_, b)| b.contains("answers only you now")));
+    assert!(sent.iter().all(|(_, b)| !b.contains("666")));
 }

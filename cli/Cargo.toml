@@ -1,6 +1,6 @@
 [package]
 name = "maax"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A command-line AI agent with automatic backend fallback and resumable video pipelines"
 license = "MIT"
@@ -13,6 +13,7 @@ anyhow = "1"
 arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 clap = { version = "4", features = ["derive"] }
 enigo = { version = "0.6.1", optional = true, default-features = false, features = ["x11rb"] }
+getrandom = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 # Windows Credential Manager, macOS Keychain or the Linux kernel keyring.
 keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
@@ -21,6 +22,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 toml = "0.9"
+maax-documents = { path = "../documents" }
 toml_edit = "0.25.22"
 tungstenite = "0.30.0"
 unicode-width = "0.2.3"
@@ -40,3 +42,6 @@ default = ["computer"]
 # Seeing the screen and using the mouse and keyboard. On Linux this needs the
 # development files of PipeWire, libxcb and D-Bus.
 computer = ["dep:enigo", "dep:xcap"]
+
+[profile.release]
+strip = true

@@ -49,7 +49,7 @@ maax run examples/short-video.toml --set topic="why the sky is blue"
 The example needs [ffmpeg](https://ffmpeg.org) and makes a captioned 30-second
 video in `runs/`. If a step fails, run the same command to continue from there.
 
-To ask about pictures, use `maax ask "what is wrong here?" --image photo.jpg`, or
+To ask about pictures, use `maax ask "what is wrong here?" --file photo.jpg`, or
 `/image photo.jpg` in a chat. The agent can also open images and videos itself
 (videos need ffmpeg). The model has to support images. Pictures are shrunk before
 they are sent, without hidden details such as location, and are not saved in the
@@ -70,8 +70,11 @@ Type `/` to see the commands, for example:
 | `/copy`, `/export` | Copy the last answer, or save the chat |
 | `/help`, `/exit` | Show everything, or leave |
 
+`/file report.pdf` attaches a document or another file, and `/image photo.jpg` an image.
 `@name` mentions a file, `!command` runs a command yourself, Esc stops the agent.
-Use `maax chat --no-tools` to only talk, without files or commands.
+Use `maax chat --no-tools` to only talk, without files or commands. To give such a chat
+tools later, continue it with `--session ID --folder FOLDER`, or open it in the desktop
+app.
 
 ## Connect AI services
 
@@ -119,6 +122,33 @@ Start it with `maax chat --agent Writer`. Chats are saved in `~/.maax/sessions`,
 including the files the agent read, and continue with `maax chat --session ID`.
 To skip a backend for a while, add `paused = true` to it in the config.
 
+## Documents
+
+`maax doc` works with Word, PDF, PowerPoint, Markdown, text, CSV, web pages, SVG and
+pictures. In the chat, `/doc` does the same in the folder of the chat.
+
+| Command | What it does |
+|---|---|
+| `maax doc list [FOLDER]` | Show the documents in a folder |
+| `maax doc read FILE` | Show what a document says |
+| `maax doc new FILE --from TEXT` | Create one from Markdown, or a picture from SVG. `-` reads standard input |
+| `maax doc edit FILE ...` | `--replace OLD NEW`, `--append TEXT`, `--pages 1,3-5`, `--turn 90`, `--width 800`, `--crop 0,0,400,300`, `--flip across`, `--to OTHER` |
+| `maax doc convert FILE NEW` | Convert. Pages that become pictures are numbered |
+| `maax doc join FILE FILE NEW` | Join documents into one |
+| `maax doc versions FILE` | Show earlier versions, and bring one back with `restore FILE NUMBER` |
+| `maax doc rename`, `copy`, `delete`, `open` | Manage files. `delete` uses the trash |
+
+In Markdown, `---` starts a new slide and `<!-- page break -->` a new page.
+
+## Telegram
+
+`maax telegram connect` saves the token of your bot, and `maax telegram` runs it until
+you close the terminal. The first time, it shows a code: whoever sends it to the bot
+becomes its owner. Use `--folder` to choose where it works, and
+`maax telegram disconnect` to forget the bot.
+
+In the chat with the bot: `/new`, `/stop`, `/model`, `/files` and `/help`.
+
 ## Pipelines
 
 Each step makes one file, either by asking a model (`prompt`) or by running a
@@ -140,6 +170,7 @@ files you trust.
 
 - Reading files in the current folder needs no approval, and what the agent
   reads is sent to the AI provider. Files outside it and `.env` files need approval.
+  "Always" then covers the folder the file is in, but never files that usually hold keys.
 - `--yes` turns every approval off. Use it only where damage does not matter.
 - Approved commands run with your full permissions. MaaX is not a sandbox.
 - Settings are never read from the current project, since they decide where your

@@ -1,11 +1,13 @@
 mod acp;
 mod agent;
+mod attach;
 mod backend;
 mod browser;
 #[cfg(feature = "computer")]
 mod computer;
 mod config;
 mod connectors;
+mod documents;
 mod keys;
 mod mcp;
 mod media;
@@ -13,6 +15,7 @@ mod pipeline;
 mod process;
 mod serve;
 mod store;
+mod telegram;
 mod tools;
 mod tui;
 
@@ -63,9 +66,9 @@ enum Action {
     /// Do one task and exit
     Ask {
         task: String,
-        /// A picture to look at. Can be given several times
-        #[arg(long)]
-        image: Vec<PathBuf>,
+        /// A document, picture or other file to go with it. Can be given several times
+        #[arg(long, visible_alias = "image")]
+        file: Vec<PathBuf>,
     },
     /// Run a pipeline, or resume it where it stopped
     Run {
@@ -73,6 +76,22 @@ enum Action {
         /// Set a pipeline variable: --set topic="black holes"
         #[arg(long = "set", value_name = "NAME=VALUE")]
         vars: Vec<String>,
+    },
+    /// Create, read, change and convert documents and pictures
+    Doc {
+        #[command(subcommand)]
+        action: documents::Doc,
+    },
+    /// Talk to the agent from your phone, through your own Telegram bot
+    Telegram {
+        #[command(subcommand)]
+        change: Option<TelegramChange>,
+        /// The folder it works in, instead of the current one
+        #[arg(long)]
+        folder: Option<PathBuf>,
+        /// Report as JSON lines, for other programs
+        #[arg(long, hide = true)]
+        json: bool,
     },
     /// Show which backends are live
     Status,
@@ -113,12 +132,24 @@ struct Start {
     /// Continue an earlier session by its id
     #[arg(long)]
     session: Option<String>,
-    /// Work in this folder instead of the current one
-    #[arg(long, conflicts_with = "session")]
+    /// Work in this folder instead of the current one. With --session, it gives files
+    /// and commands to a chat that could only talk
+    #[arg(long)]
     folder: Option<PathBuf>,
     /// Only talk: no files, no commands
     #[arg(long, conflicts_with_all = ["agent", "folder"])]
     no_tools: bool,
+}
+
+#[derive(Subcommand)]
+enum TelegramChange {
+    /// Save the token of your bot, which @BotFather in Telegram gives you
+    Connect,
+    /// Forget the bot and who may use it
+    Disconnect,
+    /// What is set up, for other programs
+    #[command(hide = true)]
+    State,
 }
 
 #[derive(Subcommand)]
@@ -203,6 +234,30 @@ fn start(cli: Cli) -> Result<()> {
             }
             return Ok(());
         }
+        Some(Action::Telegram {
+            change: Some(change),
+            ..
+        }) => {
+            let file = cli.config.as_deref();
+            match change {
+                TelegramChange::Connect => {
+                    eprintln!("Paste the token from @BotFather and press Enter:");
+                    let mut token = String::new();
+                    std::io::stdin().lock().read_line(&mut token)?;
+                    let name = telegram::connect(&token)?;
+                    println!("{name}");
+                    eprintln!("Now run: maax telegram");
+                }
+                TelegramChange::Disconnect => telegram::disconnect(file)?,
+                TelegramChange::State => println!("{}", telegram::state(&Config::load(file)?)),
+            }
+            return Ok(());
+        }
+        Some(Action::Doc { action }) => {
+            let text = documents::run(action, &std::env::current_dir()?)?;
+            println!("{}", tools::visible(&text));
+            return Ok(());
+        }
         Some(Action::Connectors) => {
             let config = Config::load(cli.config.as_deref())?;
             println!("{}", serde_json::json!(connectors::overview(&config)));
@@ -219,8 +274,20 @@ fn start(cli: Cli) -> Result<()> {
         Ok(Agent::new(backends, tools, folder, config.max_steps))
     };
     let open = |backends, start: Start| -> Result<(Agent, Session)> {
-        let earlier = start.session.as_deref().map(Session::load).transpose()?;
+        let mut earlier = start.session.as_deref().map(Session::load).transpose()?;
         let given = start.folder.map(std::path::absolute).transpose()?;
+        let mut upgraded = false;
+        if let (Some(session), Some(folder)) = (&mut earlier, &given) {
+            if !session.plain {
+                bail!(
+                    "this session keeps its folder, {}",
+                    session.folder.display()
+                );
+            }
+            session.plain = false;
+            session.folder = folder.clone();
+            upgraded = true;
+        }
         let plain = start.no_tools || earlier.as_ref().is_some_and(|s| s.plain);
         let name = start
             .agent
@@ -243,6 +310,9 @@ fn start(cli: Cli) -> Result<()> {
         let mut agent = new_agent(backends, &session.folder)?;
         if plain {
             agent.talk_only()?;
+        }
+        if upgraded {
+            agent.now_has_tools();
         }
         agent.instruct(&profile.instructions);
         agent.backend = profile.backend;
@@ -278,6 +348,13 @@ fn start(cli: Cli) -> Result<()> {
             let (agent, session) = open(backends, options)?;
             serve::run(agent, session, cli.config)
         }
+        Action::Telegram { folder, json, .. } => {
+            let start = Start {
+                folder,
+                ..Start::default()
+            };
+            telegram::run(move || open(backends, start), cli.config, json)
+        }
         Action::Acp => acp::run(&|session, folder, servers| {
             let mut config = config.clone();
             config.servers.extend(servers.iter().cloned());
@@ -290,12 +367,10 @@ fn start(cli: Cli) -> Result<()> {
             agent.tools.configure(&config);
             Ok((agent, session))
         }),
-        Action::Ask { task, image } => {
-            let pictures = image
-                .iter()
-                .map(|i| Picture::open(i))
-                .collect::<Result<Vec<_>>>()?;
-            println!("{}", new_agent(backends, &here)?.send(&task, &pictures)?);
+        Action::Ask { task, file } => {
+            let mut agent = new_agent(backends, &here)?;
+            let (task, pictures) = attach::gather(&task, &file, &mut agent.tools)?;
+            println!("{}", agent.send(&task, &pictures)?);
             Ok(())
         }
         Action::Run { pipeline, vars } => {

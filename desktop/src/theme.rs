@@ -203,6 +203,11 @@ pub fn apply(ctx: &Context, name: &str, size: f32) {
         style.spacing.button_padding = vec2(12.0, 6.0);
         style.spacing.interact_size.y = 30.0;
         style.spacing.icon_width = 18.0;
-        style.spacing.scroll.floating = true;
+        // Always visible, and wide enough to click: a click jumps to that place.
+        let scroll = &mut style.spacing.scroll;
+        scroll.floating = true;
+        scroll.floating_width = 7.0;
+        scroll.bar_width = 12.0;
+        scroll.dormant_handle_opacity = 0.35;
     });
 }

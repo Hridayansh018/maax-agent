@@ -176,10 +176,10 @@ impl Bottom {
             let hint = "Ask anything, or type / for commands and @ for files";
             rows = vec![Line::styled(clip(hint, inner), Style::new().fg(GRAY))];
         }
-        let title = match app.images.as_slice() {
+        let title = match app.attached.as_slice() {
             [] => String::new(),
-            images => {
-                let names: Vec<_> = images.iter().map(|i| file_name(i)).collect();
+            files => {
+                let names: Vec<_> = files.iter().map(|i| file_name(i)).collect();
                 clip(&format!(" Attached: {} ", names.join(", ")), inner)
             }
         };

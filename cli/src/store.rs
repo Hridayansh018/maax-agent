@@ -148,6 +148,7 @@ impl Session {
         if self.title.is_empty() {
             let first = messages.iter().find(|m| m["role"] == "user");
             let text = first.map(crate::media::text_of).unwrap_or_default();
+            let text = crate::attach::shown(&text);
             self.title = text.split_whitespace().collect::<Vec<_>>().join(" ");
             self.title = self.title.chars().take(80).collect();
         }

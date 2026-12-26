@@ -22,9 +22,18 @@ pub struct Config {
     /// Let the agent see the screen and use the mouse and keyboard.
     #[serde(default)]
     pub computer_use: bool,
+    /// Who may use the Telegram bot.
+    pub telegram: Option<Telegram>,
     /// Model Context Protocol servers.
     #[serde(default, rename = "mcp")]
     pub servers: Vec<crate::mcp::Server>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Telegram {
+    /// The number of the only account it answers.
+    pub owner: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -123,6 +132,7 @@ impl Config {
         self.backends
             .iter()
             .filter_map(|b| b.api_key_env.clone())
+            .chain([crate::telegram::KEY.to_string()])
             .collect()
     }
 }

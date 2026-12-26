@@ -9,13 +9,14 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
 pub type Result<T, E = Box<dyn Error + Send + Sync>> = std::result::Result<T, E>;
 
-pub const TOOLS: [(&str, &str); 12] = [
+pub const TOOLS: [(&str, &str); 13] = [
     ("read_file", "Read files"),
     ("list_dir", "List folders"),
     ("view_image", "Look at images"),
     ("view_video", "Look at videos"),
     ("write_file", "Create files"),
     ("edit_file", "Edit files"),
+    ("document", "Work with documents"),
     ("run_command", "Run commands"),
     ("run_pipeline", "Run video pipelines"),
     ("run_agent", "Use helpers"),
@@ -57,7 +58,7 @@ pub struct Session {
     pub title: String,
     pub agent: Option<String>,
     pub folder: PathBuf,
-    /// A chat with the AI alone, without a folder or tools.
+    /// A chat that can only talk, without a folder or tools.
     #[serde(default)]
     pub plain: bool,
     pub updated: u64,
@@ -103,6 +104,12 @@ pub struct Look {
     pub theme: String,
     pub size: f32,
     pub font: Option<PathBuf>,
+    /// The folder of the Documents page.
+    pub documents: Option<PathBuf>,
+    /// Start the Telegram bot together with the app.
+    pub telegram: bool,
+    /// The sidebar is folded to a narrow strip.
+    pub folded: bool,
 }
 
 /// An MCP server in the settings: its name, and its command or address.
@@ -121,6 +128,13 @@ impl Paths {
             home,
             maax: maax.unwrap_or(file.into()),
         })
+    }
+
+    /// Where chats without a project work and put new files.
+    pub fn workspace(&self) -> Result<PathBuf> {
+        let folder = self.home.join("workspace");
+        std::fs::create_dir_all(&folder)?;
+        Ok(folder)
     }
 
     pub fn command(&self) -> Command {
@@ -439,11 +453,15 @@ impl Paths {
         let text = std::fs::read_to_string(self.home.join("desktop.toml")).unwrap_or_default();
         let file: DocumentMut = text.parse().unwrap_or_default();
         let word = |key: &str| file.get(key).and_then(Item::as_str).map(String::from);
+        let on = |key: &str| file.get(key).and_then(Item::as_bool).unwrap_or(false);
         let size = file.get("size").and_then(Item::as_float).unwrap_or(15.0);
         Look {
             theme: word("theme").unwrap_or("System".into()),
             size: size.clamp(12.0, 22.0) as f32,
             font: word("font").map(PathBuf::from),
+            documents: word("documents").map(PathBuf::from),
+            telegram: on("telegram"),
+            folded: on("folded"),
         }
     }
 
@@ -453,6 +471,15 @@ impl Paths {
         file["size"] = value(f64::from(look.size));
         if let Some(font) = &look.font {
             file["font"] = value(font.display().to_string());
+        }
+        if let Some(folder) = &look.documents {
+            file["documents"] = value(folder.display().to_string());
+        }
+        if look.telegram {
+            file["telegram"] = value(true);
+        }
+        if look.folded {
+            file["folded"] = value(true);
         }
         write(&self.home.join("desktop.toml"), &file.to_string())
     }

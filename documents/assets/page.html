@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+:root { color-scheme: light dark; --line: #bfc4ce; --soft: #f2f3f6; --quiet: #596273; }
+@media (prefers-color-scheme: dark) { :root { --line: #3a4252; --soft: #1b1e24; --quiet: #9ba3b2; } }
+body { max-width: 44rem; margin: 3rem auto; padding: 0 1.25rem; font: 1.05rem/1.65 system-ui, sans-serif; }
+h1, h2, h3 { line-height: 1.25; margin: 2em 0 .6em; }
+h1:first-child { margin-top: 0; }
+img { max-width: 100%; }
+pre { background: var(--soft); padding: 1rem; border-radius: 8px; overflow-x: auto; }
+code { font-family: ui-monospace, Consolas, monospace; font-size: .92em; }
+:not(pre) > code { background: var(--soft); padding: .1em .3em; border-radius: 4px; }
+blockquote { margin: 1em 0; padding-left: 1rem; border-left: 3px solid var(--line); color: var(--quiet); }
+table { border-collapse: collapse; display: block; overflow-x: auto; }
+th, td { border: 1px solid var(--line); padding: .45rem .75rem; text-align: left; }
+th { background: var(--soft); }
+hr { border: 0; border-top: 1px solid var(--line); margin: 2rem 0; }
+</style>
+</head>
+<body>
+{body}</body>
+</html>
