@@ -18,7 +18,8 @@ quick-xml = "0.43"
 resvg = "0.47"
 rustybuzz = "0.20"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-trash = { version = "5", default-features = false, features = ["coinit_apartmentthreaded"] }
+# Linux needs "freedesktop", with "jiff" for the date in its trash folder.
+trash = { version = "5", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop", "jiff"] }
 
 # Drawing pages without this takes minutes in tests.
 [profile.dev.package."*"]
