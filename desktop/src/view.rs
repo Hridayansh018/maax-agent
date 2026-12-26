@@ -113,7 +113,7 @@ pub(crate) fn pasteable(input: Response) -> Response {
 }
 
 /// A small button with a drawing. Its name shows on hover and for screen readers.
-fn icon_button(
+pub(crate) fn icon_button(
     ui: &mut Ui,
     p: &Palette,
     name: &str,
@@ -135,7 +135,7 @@ fn draw_sidebar(painter: &Painter, area: Rect, p: &Palette) {
     painter.vline(area.left() + 5.5, area.y_range(), line);
 }
 
-fn draw_plus(painter: &Painter, area: Rect, p: &Palette) {
+pub(crate) fn draw_plus(painter: &Painter, area: Rect, p: &Palette) {
     let line = Stroke::new(1.5, p.quiet);
     painter.hline(area.x_range(), area.center().y, line);
     painter.vline(area.center().x, area.y_range(), line);
@@ -322,15 +322,19 @@ impl Desktop {
                 .frame(side)
                 .show(ui, |ui| self.sidebar(ui, &p));
         }
-        let page = Frame::new()
-            .fill(p.page)
-            .inner_margin(Margin::symmetric(24, 16));
+        // The browser needs all the room there is.
+        let margin = match self.page {
+            Page::Browser => Margin::symmetric(10, 8),
+            _ => Margin::symmetric(24, 16),
+        };
+        let page = Frame::new().fill(p.page).inner_margin(margin);
         CentralPanel::default().frame(page).show(ui, |ui| {
             if self.dialog.is_none() {
                 self.show_problem(ui, &p);
             }
             match self.page {
                 Page::Chat => self.chat(ui, &p),
+                Page::Browser => self.browser.show(ui, &p),
                 Page::Documents => self.documents.show(ui, &p),
                 Page::History => self.history(ui, &p),
                 Page::Settings => self.settings(ui, &p),
@@ -432,6 +436,7 @@ impl Desktop {
             .show(ui, |ui| {
                 for (page, name) in [
                     (Page::Chat, "Chat"),
+                    (Page::Browser, "Browser"),
                     (Page::Documents, "Documents"),
                     (Page::History, "History"),
                     (Page::Settings, "Settings"),
@@ -541,7 +546,13 @@ impl Desktop {
         let beside = beside.filter(|at| whole.contains(*at)).filter(on_top);
         let connected = self.connected();
         let agent = &mut self.running[self.selected];
-        chat_top(ui, agent, p);
+        if chat_top(ui, agent, p)
+            && let Some(tab) = &agent.tab
+        {
+            self.browser.show_tab(tab);
+            self.page = Page::Browser;
+            return;
+        }
 
         let mut problem = None;
         Panel::bottom("composer")
@@ -910,7 +921,13 @@ impl Desktop {
                 "browser_use",
                 self.browser_use,
                 "Browser use",
-                "Opens pages in a browser window of its own, reads them, clicks and types. Asks for every new site.",
+                "Opens pages in MaaX's own browser, reads them, clicks and types. Asks for every new site. You can watch on the Browser page.",
+            ),
+            (
+                "playwright",
+                self.playwright,
+                "Playwright",
+                "Microsoft's browser automation, for longer tasks such as testing a website. It drives the same browser, so turn on Browser use too. Needs Node.js from nodejs.org, and is downloaded when you first use it.",
             ),
             (
                 "computer_use",
@@ -920,15 +937,10 @@ impl Desktop {
             ),
         ] {
             card(ui, |ui| {
-                let mut on = on;
+                let (before, mut on) = (on, on);
                 ui.checkbox(&mut on, strong(title));
                 ui.add(Label::new(RichText::new(about).color(p.quiet)).wrap());
-                let now = if name == "browser_use" {
-                    self.browser_use
-                } else {
-                    self.computer_use
-                };
-                if on != now {
+                if on != before {
                     switch = Some((name, on));
                 }
             });
@@ -1158,13 +1170,21 @@ fn delete_text(target: &Target) -> String {
 
 // --- Parts of the chat ---
 
-fn chat_top(ui: &mut Ui, agent: &mut Running, p: &Palette) {
+/// Returns true when the user wants to see the agent's browser tab.
+fn chat_top(ui: &mut Ui, agent: &mut Running, p: &Palette) -> bool {
+    let mut look = false;
     ui.horizontal(|ui| {
         ui.label(strong(&agent.name).size(19.0));
         let (text, color) = state_label(agent.state, p);
         ui.colored_label(color, text);
         if matches!(agent.state, State::Working | State::NeedsYou) && ui.button("Stop").clicked() {
             agent.stop();
+        }
+        if agent.tab.is_some() && agent.state != State::Stopped {
+            look = ui
+                .button("Show browser")
+                .on_hover_text("See the page it has open, or take over there")
+                .clicked();
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if agent.tokens > 0 {
@@ -1190,6 +1210,7 @@ fn chat_top(ui: &mut Ui, agent: &mut Running, p: &Palette) {
         ui.add(Label::new(RichText::new(folder).small().color(p.quiet)).truncate());
     }
     ui.add_space(4.0);
+    look
 }
 
 fn show_entry(ui: &mut Ui, item: &Entry, p: &Palette, decision: &mut Option<(u64, &'static str)>) {

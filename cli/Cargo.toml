@@ -22,13 +22,17 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 toml = "0.9"
+maax-browser = { path = "../browser" }
 maax-documents = { path = "../documents" }
 toml_edit = "0.25.22"
-tungstenite = "0.30.0"
 unicode-width = "0.2.3"
 # native-tls uses the operating system's TLS, so no C compiler is needed on Windows.
 ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
 xcap = { version = "0.11.0", optional = true }
+dom_smoothie = "0.20.0"
+texting_robots = "0.2.2"
+encoding_rs = "0.8.44"
+url = "2.5.9"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

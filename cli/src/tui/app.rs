@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-pub const COMMANDS: [(&str, &str, &str); 27] = [
+pub const COMMANDS: [(&str, &str, &str); 28] = [
     ("help", "", "Show the commands and keys"),
     (
         "connect",
@@ -47,7 +47,12 @@ pub const COMMANDS: [(&str, &str, &str); 27] = [
     ("resume", "", "Continue an earlier chat"),
     ("agent", "", "Switch to one of your agents"),
     ("mcp", "[add|remove]", "Tools from MCP servers"),
-    ("browser", "[on|off]", "Let the agent use a browser window"),
+    ("browser", "[on|off]", "Let the agent use a browser"),
+    (
+        "playwright",
+        "[on|off]",
+        "Let Playwright drive that browser. Needs Node.js",
+    ),
     (
         "computer",
         "[on|off]",
@@ -600,6 +605,7 @@ impl App {
         };
         let now = match name {
             "browser_use" => config.browser_use,
+            "playwright" => config.playwright,
             _ => config.computer_use,
         };
         let on = match rest {
@@ -1102,6 +1108,7 @@ impl App {
             "agent" => self.pick_agent(),
             "mcp" => self.mcp(rest),
             "browser" => self.switch("browser_use", "Browser use", rest),
+            "playwright" => self.switch("playwright", "Playwright", rest),
             "computer" => self.switch("computer_use", "Computer use", rest),
             "status" => {
                 self.outbox.push(json!({"type": "status"}));

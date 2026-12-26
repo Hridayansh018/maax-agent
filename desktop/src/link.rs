@@ -58,6 +58,10 @@ pub struct Running {
     pub tokens: u64,
     pub limit: Option<u64>,
     limits: Vec<(String, u64)>,
+    /// It waits for the app to start the browser.
+    pub wants_browser: bool,
+    /// The browser tab it works in.
+    pub tab: Option<String>,
     /// To be sent with the next message.
     pub attached: Vec<Attached>,
     child: Child,
@@ -79,7 +83,7 @@ pub enum Start {
 impl Running {
     pub fn start(paths: &Paths, start: Start, ctx: &Context) -> Result<Self> {
         let mut command = paths.command();
-        command.arg("serve");
+        command.arg("serve").env("MAAX_APP_BROWSER", "1");
         let (name, folder) = match start {
             Start::Agent(name) => {
                 command.args(["--agent", &name]);
@@ -143,6 +147,8 @@ impl Running {
             tokens: 0,
             limit: None,
             limits: Vec::new(),
+            wants_browser: false,
+            tab: None,
             stdin: child.stdin.take(),
             child,
             lines,
@@ -182,6 +188,8 @@ impl Running {
                     }
                 }
                 "settings" => self.read_models(&message),
+                "browser" => self.wants_browser = true,
+                "tab" => self.tab = message["id"].as_str().map(String::from),
                 "model" => self.model = message["backend"].as_str().map(String::from),
                 "usage" => {
                     self.tokens = message["usage"]["context"].as_u64().unwrap_or(0);
@@ -272,6 +280,12 @@ impl Running {
         if self.state != State::Stopped {
             self.write(json!({"type": "settings"}));
         }
+    }
+
+    /// Tells the agent that the browser runs, or why not.
+    pub fn browser_runs(&mut self, problem: Option<String>) {
+        self.wants_browser = false;
+        self.write(json!({"type": "browser", "problem": problem}));
     }
 
     pub fn use_model(&mut self, name: Option<String>) {

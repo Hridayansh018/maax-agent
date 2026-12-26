@@ -37,6 +37,8 @@ pub enum Event {
     /// The last tool finished.
     Done {
         ok: bool,
+        /// The browser tab the agent uses.
+        tab: Option<String>,
     },
     /// After each request to a model.
     Usage {
@@ -286,6 +288,7 @@ impl Agent {
                 let result = self.tools.call(name, arguments, &mut self.backends);
                 (self.events)(Event::Done {
                     ok: !result.starts_with("Error: "),
+                    tab: self.tools.tab().map(String::from),
                 });
                 let (input, output) = std::mem::take(&mut self.tools.spent);
                 self.usage.input += input;

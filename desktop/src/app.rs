@@ -2,6 +2,7 @@
 
 use crate::attached::Attached;
 use crate::bot::Bot;
+use crate::browser::Browser;
 use crate::data::{Agent, Api, Look, Model, Paths, Result, Server, Service, Session, TOOLS};
 use crate::documents::{Documents, Wish};
 use crate::link::{Running, Start, State};
@@ -15,6 +16,7 @@ pub const MAX_FILES: usize = 8;
 #[derive(PartialEq, Clone, Copy)]
 pub enum Page {
     Chat,
+    Browser,
     Documents,
     History,
     Settings,
@@ -120,6 +122,8 @@ pub struct Desktop {
     pub(crate) status: String,
     pub(crate) search: String,
     pub(crate) documents: Documents,
+    pub(crate) browser: Browser,
+    pub(crate) playwright: bool,
     pub(crate) bot: Bot,
     answers: (Sender<Answer>, Receiver<Answer>),
     dressed: bool,
@@ -143,6 +147,8 @@ impl Desktop {
             computer_use: false,
             look,
             documents,
+            browser: Browser::new(paths.home.join("browser")),
+            playwright: false,
             bot: Bot::default(),
             logo: None,
             dialog: None,
@@ -164,6 +170,7 @@ impl Desktop {
         self.servers = self.paths.servers();
         self.browser_use = self.paths.switched_on("browser_use");
         self.computer_use = self.paths.switched_on("computer_use");
+        self.playwright = self.paths.switched_on("playwright");
         match self.paths.apis() {
             Ok(apis) => self.apis = apis,
             Err(error) => self.problem = Some(error.to_string()),
@@ -439,6 +446,12 @@ impl Desktop {
         }
     }
 
+    /// Opens an address on the Browser page.
+    pub fn open_site(&mut self, url: &str, ctx: &Context) {
+        self.page = Page::Browser;
+        self.browser.open(url, ctx);
+    }
+
     /// Attaches a file to the open chat's next message.
     pub fn attach(&mut self, path: &Path, ctx: &Context) {
         if let Some(agent) = self.running.get_mut(self.selected) {
@@ -477,6 +490,16 @@ impl Desktop {
         }
         if answered {
             self.sessions = self.paths.sessions();
+        }
+        if self.running.iter().any(|a| a.wants_browser) {
+            self.browser.start(ui.ctx());
+            if let Some(result) = self.browser.ready() {
+                let waiting = self.running.iter_mut().filter(|a| a.wants_browser);
+                waiting.for_each(|a| a.browser_runs(result.clone().err()));
+            }
+        }
+        if self.page != Page::Browser {
+            self.browser.rest();
         }
         self.collect(&ui.ctx().clone());
         self.draw(ui);

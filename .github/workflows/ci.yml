@@ -26,15 +26,16 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
-  documents:
+  parts:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
+        part: [browser, documents]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: documents
+        working-directory: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt

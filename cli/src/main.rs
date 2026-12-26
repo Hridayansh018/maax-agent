@@ -2,7 +2,6 @@ mod acp;
 mod agent;
 mod attach;
 mod backend;
-mod browser;
 #[cfg(feature = "computer")]
 mod computer;
 mod config;
@@ -12,12 +11,14 @@ mod keys;
 mod mcp;
 mod media;
 mod pipeline;
+mod playwright;
 mod process;
 mod serve;
 mod store;
 mod telegram;
 mod tools;
 mod tui;
+mod web;
 
 use agent::Agent;
 use anyhow::{Context, Result, bail};
@@ -57,7 +58,7 @@ enum Action {
         #[command(subcommand)]
         change: McpChange,
     },
-    /// Turn browser_use or computer_use on or off
+    /// Turn browser_use, computer_use, browser_window or playwright on or off
     Switch {
         name: String,
         #[arg(action = clap::ArgAction::Set)]

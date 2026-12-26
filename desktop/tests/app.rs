@@ -333,6 +333,73 @@ fn attaches_documents_and_shows_only_their_names() {
     wait_for(&mut app, "What is in this file?\n[Attached: plan.docx]");
 }
 
+/// Needs Chrome, Edge or a relative: cargo test -- --ignored
+#[test]
+#[ignore]
+fn browses_and_shows_what_an_agent_opened() {
+    use eframe::egui::{Event, PointerButton, pos2};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let site = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let page = "<title>Start page</title><body onclick=\"document.title='Clicked'\" \
+                onkeydown=\"document.title='Key '+event.key\">Hello";
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{page}",
+                page.len()
+            );
+        }
+    });
+    let address = format!("http://{site}/");
+    let open_it = json!({"content": null, "tool_calls": [{"id": "1", "type": "function", "function":
+        {"name": "browser_open", "arguments": json!({"url": address}).to_string()}}]});
+    let url = api(vec![open_it, json!({"content": "It says Hello."})]);
+    let (mut app, paths) = open("browser", &url);
+    paths.switch("browser_use", true).unwrap();
+    app.run();
+
+    // The user browses.
+    click(&mut app, "Browser");
+    wait_for(&mut app, "Where to?");
+    app.get_by_label("Web page");
+    let ctx = app.ctx.clone();
+    app.state_mut().open_site(&site, &ctx);
+    wait_for(&mut app, "Start page");
+    for pressed in [true, false] {
+        app.event(Event::PointerMoved(pos2(700.0, 500.0)));
+        app.event(Event::PointerButton {
+            pos: pos2(700.0, 500.0),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        app.run();
+    }
+    wait_for(&mut app, "Clicked");
+    app.event(Event::Text("x".into()));
+    app.run();
+    wait_for(&mut app, "Key x");
+
+    // An agent uses the same browser, in a tab of its own.
+    click(&mut app, "Chat with AI");
+    wait_for(&mut app, "Ready");
+    app.state_mut().type_message("open it");
+    app.run();
+    click(&mut app, "Send");
+    wait_for(&mut app, "Allow");
+    click(&mut app, "Allow");
+    wait_for(&mut app, "It says Hello.");
+    click(&mut app, "Show browser");
+    wait_for(&mut app, "Start page");
+    assert_eq!(app.query_all_by_label("Key x").count(), 1);
+}
+
 #[test]
 fn folds_the_sidebar_and_remembers_it() {
     let (mut app, paths) = open("fold", "http://127.0.0.1:9");

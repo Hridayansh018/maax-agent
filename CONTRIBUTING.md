@@ -82,6 +82,7 @@ builds only on Windows.
 | `cli/src/telegram.rs` | The Telegram bot |
 | `desktop/src/view.rs` | The screens of the app |
 | `desktop/src/documents.rs` | The Documents page |
+| `browser/src/` | `tab.rs` is what agents use, and `live.rs` what the app shows |
 | `documents/src/` | One file for each kind of document |
 
 ## Rules for code

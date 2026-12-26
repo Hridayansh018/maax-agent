@@ -25,8 +25,12 @@ vulnerability** on the GitHub page, and not as a public issue.
   question that nobody answers within ten minutes means no.
 - **Documents** cannot pull in other files unseen. Pictures named in a text are read
   under the same rules as other files, and SVG drawings cannot load files or addresses.
-- **The browser** uses a profile of its own, without your sign-ins, and does not type
-  passwords.
+- **Websites.** Each new site asks first. A page that moves to another site is not
+  followed without asking.
+- **The browser** has a profile of its own, separate from your usual browser. Sites that
+  you sign in to on the app's Browser page stay signed in there, and an agent can use
+  them after you allow the site. Agents do not fill in password fields. Only programs on
+  your PC can reach it. With Playwright, code is shown before it runs.
 
 ## What it cannot protect
 

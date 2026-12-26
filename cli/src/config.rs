@@ -16,9 +16,15 @@ pub struct Config {
     /// Most model calls allowed while answering one message.
     #[serde(default = "default_max_steps")]
     pub max_steps: usize,
-    /// Let the agent use a browser window. Each site asks first.
+    /// Let the agent use MaaX's own browser. Each site asks first.
     #[serde(default)]
     pub browser_use: bool,
+    /// Show that browser as a window. The app shows it on its Browser page instead.
+    #[serde(default)]
+    pub browser_window: bool,
+    /// Let Playwright drive the browser, for longer automations. Needs Node.js.
+    #[serde(default)]
+    pub playwright: bool,
     /// Let the agent see the screen and use the mouse and keyboard.
     #[serde(default)]
     pub computer_use: bool,
@@ -163,10 +169,17 @@ pub fn edit(
     std::fs::rename(&temp, &path).context("cannot save the settings")
 }
 
-/// Turns browser or computer use on or off.
+const SWITCHES: [&str; 4] = [
+    "browser_use",
+    "computer_use",
+    "browser_window",
+    "playwright",
+];
+
+/// Turns something that is on or off to the other.
 pub fn switch(file: Option<&Path>, name: &str, on: bool) -> Result<()> {
-    if !["browser_use", "computer_use"].contains(&name) {
-        bail!("only browser_use and computer_use can be switched");
+    if !SWITCHES.contains(&name) {
+        bail!("these can be switched: {}", SWITCHES.join(", "));
     }
     edit(file, |settings| {
         settings[name] = toml_edit::value(on);

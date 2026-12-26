@@ -47,7 +47,8 @@ of quota, MaaX tries the next.
 | **Run commands** | Shows you the command first, and marks risky ones |
 | **Read and see** | Attach PDF, Word, PowerPoint and text files, or images. It also looks at frames from videos |
 | **Make videos** | Runs pipelines step by step, and continues after a failure |
-| **Use a browser** | Opens and reads pages in a separate browser profile. Off by default |
+| **Read the web** | Reads whole pages and several pages of a site as clean text |
+| **Use a browser** | Has a browser inside the app that you and the agent share. Can use Playwright. Off by default for agents |
 | **Use the computer** | Sees the screen and uses mouse and keyboard. Off by default |
 | **Share the work** | Gives parts of a large job to helper agents |
 | **Answer your phone** | Works on this PC while you write to your own Telegram bot |
@@ -148,7 +149,7 @@ In the chat, type `/` to see every command:
 | `/context`, `/compact` | See how full the context is, and make room |
 | `/clear`, `/resume` | Start a new chat, or continue an earlier one |
 | `/doc` | List, read, create, change and convert documents |
-| `/mcp`, `/browser`, `/computer` | Add tools, and turn them on or off |
+| `/mcp`, `/browser`, `/playwright`, `/computer` | Add tools, and turn them on or off |
 | `/help`, `/exit` | Show everything, or leave |
 
 The [terminal guide](cli/README.md) has the rest.
@@ -244,6 +245,7 @@ renders a 30-second video, and lets a model check the result.
 |---|---|
 | [`cli/`](cli) | The agent itself, and the terminal program `maax` |
 | [`desktop/`](desktop) | The app, made with [egui](https://github.com/emilk/egui). It starts `maax serve` and talks to it |
+| [`browser/`](browser) | The browser that the app shows and agents use, through Chrome or Edge |
 | [`documents/`](documents) | Reads and writes documents and pictures, for both programs |
 | [`installer/`](installer) | The Windows setup program |
 | [`packaging/`](packaging) | Scripts for the macOS and Linux packages |

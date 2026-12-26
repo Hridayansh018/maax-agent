@@ -730,6 +730,104 @@ fn works_inside_editors() {
     editor.finish();
 }
 
+/// A small website. Each page is its path, its type and its text, or where it moved.
+fn website(pages: Vec<(&'static str, &'static str, String)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let site = listener.local_addr().unwrap().to_string();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let (mut first, mut line) = (String::new(), String::new());
+            let _ = reader.read_line(&mut first);
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let path = first.split(' ').nth(1).unwrap_or("").to_string();
+            let (status, kind, body) = match pages.iter().find(|p| p.0 == path) {
+                Some((_, "moved", to)) => (format!("302 Found\r\nLocation: {to}"), "text/html", ""),
+                Some((_, kind, body)) => ("200 OK".into(), *kind, body.as_str()),
+                None => ("404 Not Found".into(), "text/html", ""),
+            };
+            seen.lock().unwrap().push(path);
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (site, asked)
+}
+
+#[test]
+fn reads_whole_pages_and_several_of_a_site() {
+    let long = format!(
+        "<title>Long</title><article><p>{}</p><p>THE END</p></article>\
+         <a href='/two'>2</a><a href='/private/x'>3</a><a href='/pic.png'>4</a><a href='https://elsewhere.test/'>5</a>",
+        "Bees make honey in summer. ".repeat(900)
+    );
+    let (site, asked) = website(vec![
+        ("/", "text/html", long),
+        (
+            "/two",
+            "text/html",
+            "<title>Two</title><p>The second page is about wax.</p>".into(),
+        ),
+        ("/away", "moved", "https://elsewhere.test/".into()),
+        (
+            "/robots.txt",
+            "text/plain",
+            "User-agent: *\nDisallow: /private/\nCrawl-delay: 0".into(),
+        ),
+    ]);
+    let dir = folder("web");
+    let at = |path: &str| format!("http://{site}{path}");
+    let (url, seen) = api(vec![
+        calls("web_read", json!({"url": at("/")})),
+        calls("web_read", json!({"url": at("/"), "start": 16000})),
+        calls("web_crawl", json!({"url": at("/"), "pages": 5})),
+        calls("web_read", json!({"url": at("/two")})),
+        calls("web_read", json!({"url": at("/away")})),
+        says("done"),
+    ]);
+    // One yes for the page, one for the crawl, and one for the page that moved.
+    let out = maax(&dir, &backend("a", &url, ""), &["ask", "read"], "y\ny\ny\n");
+    assert_eq!(text(&out.stdout).trim(), "done", "{}", text(&out.stderr));
+    let seen = seen.lock().unwrap();
+    let result = |i: usize| {
+        let messages = seen[i]["messages"].as_array().unwrap();
+        messages.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(
+        result(1).contains("Read on with web_read and start 16000"),
+        "{}",
+        result(1)
+    );
+    assert!(!result(1).contains("THE END") && result(2).contains("THE END"));
+    assert!(
+        result(3).contains("Read 2 pages") && result(3).contains("about wax"),
+        "{}",
+        result(3)
+    );
+    assert!(result(3).contains("robots.txt"));
+    assert!(result(4).contains("about wax"));
+    assert!(result(5).contains("another site"), "{}", result(5));
+    let asked = asked.lock().unwrap();
+    assert!(
+        !asked
+            .iter()
+            .any(|p| p.contains("private") || p.contains("pic")),
+        "{asked:?}"
+    );
+    // The crawled page was kept.
+    assert_eq!(asked.iter().filter(|p| *p == "/two").count(), 1);
+}
+
 /// Needs Chrome, Edge or a relative: cargo test -- --ignored browser
 #[test]
 #[ignore]
@@ -737,23 +835,7 @@ fn drives_a_real_browser() {
     let page = "<title>Shop</title><h1>Hello</h1><input placeholder='Name'>\
         <button onclick=\"document.querySelector('h1').innerText='Hi '+document.querySelector('input').value\">Greet</button>\
         <input type=password>";
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let site = listener.local_addr().unwrap().to_string();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut reader = BufReader::new(stream.unwrap());
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
-                line.clear();
-            }
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close";
-            let _ = write!(
-                reader.get_mut(),
-                "{head}\r\nContent-Length: {}\r\n\r\n{page}",
-                page.len()
-            );
-        }
-    });
+    let (site, _) = website(vec![("/", "text/html", page.into())]);
     let dir = folder("browser");
     let (url, seen) = api(vec![
         calls("browser_open", json!({"url": format!("http://{site}/")})),

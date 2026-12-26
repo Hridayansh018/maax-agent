@@ -2,7 +2,6 @@
 
 use crate::agent::{Agent, Event};
 use crate::backend::Manager;
-use crate::browser::{self, Browser};
 #[cfg(feature = "computer")]
 use crate::computer::Computer;
 use crate::config::{self, Config};
@@ -10,9 +9,12 @@ use crate::documents;
 use crate::mcp::Mcp;
 use crate::media::{self, Picture};
 use crate::pipeline::Pipeline;
+use crate::playwright;
 use crate::process;
 use crate::store::Profile;
+use crate::web;
 use anyhow::{Context, Result, bail};
+use maax_browser::Tab;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -37,6 +39,8 @@ pub enum Decision {
 
 /// Asks the user about an action: what, its details, and what "always" covers.
 pub type Ask = Box<dyn FnMut(&str, &str, &str) -> Decision>;
+
+pub type BrowserHost = Box<dyn FnMut() -> Result<()>>;
 
 fn definitions() -> Value {
     fn tool(name: &str, about: &str, properties: Value, required: &[&str]) -> Value {
@@ -106,12 +110,36 @@ fn definitions() -> Value {
             &["task"]
         ),
         tool(
+            "web_read",
+            "Read a web page or a PDF on the web as clean text, without a browser. Use this for \
+             research and reading. Long pages come in parts.",
+            json!({"url": text("Full address"),
+                "start": {"type": "integer", "description": "Read on from this character"},
+                "links": {"type": "boolean", "description": "List the links on the page instead"}}),
+            &["url"]
+        ),
+        tool(
+            "web_crawl",
+            "Read several pages of one website, following its links, for example all of its \
+             documentation. Gives the beginning of each. Read whole pages with web_read.",
+            json!({"url": text("Where to start"),
+                "pages": {"type": "integer", "description": "How many, 1 to 30. Default 10"},
+                "under": text("Only pages whose path starts with this, for example /docs/")}),
+            &["url"]
+        ),
+        tool(
             "browser_open",
-            "Open a web page in a browser window and read it.",
+            "Open a web page in the browser and read it. For pages to click or fill in, or that \
+             web_read cannot read.",
             json!({"url": text("Full address")}),
             &["url"]
         ),
-        tool("browser_read", "Read the open page again.", json!({}), &[]),
+        tool(
+            "browser_read",
+            "Read the open page again, or read on in a long one.",
+            json!({"start": {"type": "integer", "description": "Read on from this character"}}),
+            &[]
+        ),
         tool(
             "browser_click",
             "Click something on the page by its number.",
@@ -120,7 +148,8 @@ fn definitions() -> Value {
         ),
         tool(
             "browser_type",
-            "Fill in a field on the page by its number. Never passwords.",
+            "Fill in a field on the page by its number, or choose from a list by its text. \
+             Never passwords.",
             json!({"number": {"type": "integer"}, "text": text("What to type"),
                 "enter": {"type": "boolean", "description": "Press Enter afterwards"}}),
             &["number", "text"]
@@ -184,7 +213,17 @@ pub struct Tools {
     /// The MCP servers in the settings, to notice changes.
     servers: String,
     browser_use: bool,
-    browser: Option<Browser>,
+    browser_window: bool,
+    /// The tab this agent works in. It goes before the browser does.
+    tab: Option<Tab>,
+    /// The browser, if this agent had to start it.
+    browser: Option<maax_browser::Host>,
+    /// Asks the app to start its browser, which then shows what the agent does.
+    pub browser_host: Option<BrowserHost>,
+    /// The site that Playwright has open, and how it described the page.
+    playwright: Option<String>,
+    snapshot: String,
+    pages: web::Library,
     computer_use: bool,
     #[cfg(feature = "computer")]
     computer: Option<Computer>,
@@ -215,7 +254,13 @@ impl Tools {
             mcp: Mcp::default(),
             servers: String::new(),
             browser_use: false,
+            browser_window: false,
+            tab: None,
             browser: None,
+            browser_host: None,
+            playwright: None,
+            snapshot: String::new(),
+            pages: web::Library::default(),
             computer_use: false,
             #[cfg(feature = "computer")]
             computer: None,
@@ -232,12 +277,18 @@ impl Tools {
         self.hidden_vars = config.secret_vars();
         self.browser_use = config.browser_use;
         self.computer_use = config.computer_use && cfg!(feature = "computer");
+        self.browser_window = config.browser_window;
         if !self.browser_use {
+            self.tab = None;
             self.browser = None;
         }
-        let servers = format!("{:?}", config.servers);
+        let mut wanted = config.servers.clone();
+        if config.playwright && self.browser_use {
+            wanted.extend(playwright::server());
+        }
+        let servers = format!("{wanted:?}");
         if servers != self.servers {
-            self.mcp = Mcp::new(&config.servers);
+            self.mcp = Mcp::new(&wanted);
             self.servers = servers;
         }
     }
@@ -253,7 +304,7 @@ impl Tools {
     pub fn allow_only(&mut self, names: Vec<String>) -> Result<()> {
         let known = definitions();
         let mut known: Vec<&str> = tool_names(&known).collect();
-        known.extend(["browser", "computer", "document", "mcp"]);
+        known.extend(["browser", "computer", "document", "mcp", "web"]);
         if let Some(wrong) = names.iter().find(|n| !known.contains(&n.as_str())) {
             bail!(
                 "there is no tool named '{wrong}'; the tools are {}",
@@ -280,11 +331,13 @@ impl Tools {
     /// The tools to offer to the model.
     pub fn definitions(&self) -> Value {
         let mut tools = definitions();
+        // Two sets of browser tools would only confuse the model.
+        let own_browser = self.browser_use && !self.mcp.runs(playwright::NAME);
         if let Some(list) = tools.as_array_mut() {
             list.retain(|t| {
                 let name = t["function"]["name"].as_str().unwrap_or("");
                 self.is_allowed(name)
-                    && (self.browser_use || !name.starts_with("browser_"))
+                    && (own_browser || !name.starts_with("browser_"))
                     && (self.computer_use || !name.starts_with("computer_"))
                     && !(self.helper && name == "run_agent")
                     && (self.outbox.is_some() || name != "send_file")
@@ -432,11 +485,47 @@ impl Tools {
                 let Some((server, tool)) = self.mcp.find(name) else {
                     bail!("there is no tool named '{name}'");
                 };
+                if server == playwright::NAME {
+                    let tool = tool.to_string();
+                    return self.automate(name, &tool, args);
+                }
                 let action = format!("Use {tool} of the MCP server {server}");
                 let detail = serde_json::to_string_pretty(args)?;
                 self.approve(&format!("mcp:{name}"), &action, &detail)?;
                 let (text, pictures) = self.mcp.call(name, args)?;
                 self.pictures.extend(pictures);
+                Ok(text)
+            }
+            "web_read" => {
+                let url = arg("url")?;
+                let start = args["start"].as_u64().unwrap_or(0) as usize;
+                let links = args["links"] == true;
+                if self.pages.get(url).is_none() {
+                    let site = maax_browser::site(url)?;
+                    self.approve(&format!("site:{site}"), &format!("Read {site}"), url)?;
+                    let page = self.page(url)?;
+                    let part = page.part(start, links);
+                    self.pages.keep(page);
+                    return Ok(part);
+                }
+                let page = self.pages.get(url).context("the page is gone")?;
+                Ok(page.part(start, links))
+            }
+            "web_crawl" => {
+                let url = arg("url")?;
+                let most = args["pages"].as_u64().unwrap_or(10).clamp(1, 30) as usize;
+                let under = args["under"].as_str().filter(|u| !u.is_empty());
+                let site = maax_browser::site(url)?;
+                self.approve(
+                    &format!("crawl:{site}"),
+                    &format!("Read up to {most} pages of {site}"),
+                    url,
+                )?;
+                let stop = self.stop.clone();
+                let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
+                let found = web::crawl(url, most, under, &stopped)?;
+                let text = web::overview(&found);
+                found.pages.into_iter().for_each(|p| self.pages.keep(p));
                 Ok(text)
             }
             name if name.starts_with("browser_") && self.browser_use => self.browse(name, args),
@@ -464,6 +553,7 @@ impl Tools {
             let keep = |n: &&String| theirs.as_ref().is_none_or(|t| t.contains(n));
             tools.allowed = Some(mine.iter().filter(keep).cloned().collect());
         }
+        tools.browser_host = self.browser_host.take();
         tools.ask = std::mem::replace(&mut self.ask, Box::new(|_, _, _| Decision::No));
         tools.remembered = std::mem::take(&mut self.remembered);
         let mut helper = Agent::new(backends.clone(), tools, &root, 25);
@@ -584,37 +674,82 @@ impl Tools {
         Ok(())
     }
 
+    /// Reads a page, with the browser's help if scripts have to build it first.
+    fn page(&mut self, url: &str) -> Result<web::Page> {
+        let page = web::read(url)?;
+        if !page.thin || !self.browser_use || !self.is_allowed("browser_open") {
+            return Ok(page);
+        }
+        let mut built = || -> Result<web::Page> {
+            let mut tab = Tab::open(self.browser()?)?;
+            tab.load(&page.url)?;
+            let address = tab.address()?;
+            // The user allowed this site only.
+            if maax_browser::site(&address)? != maax_browser::site(&page.url)? {
+                bail!("the page leads to another site");
+            }
+            let mut built = web::Page::from_html(&address.parse()?, &tab.html()?);
+            built.url = page.url.clone();
+            Ok(built)
+        };
+        Ok(built()
+            .ok()
+            .filter(|b| b.text.len() > page.text.len())
+            .unwrap_or(page))
+    }
+
+    /// The port of the browser, which starts if it has to.
+    fn browser(&mut self) -> Result<u16> {
+        let profile = config::home()?.join("browser");
+        if let Some(port) = maax_browser::running(&profile) {
+            return Ok(port);
+        }
+        self.tab = None;
+        self.browser = None;
+        match &mut self.browser_host {
+            Some(ask) => ask()?,
+            None => self.browser = maax_browser::start(&profile, self.browser_window)?,
+        }
+        maax_browser::running(&profile).context("the browser was closed")
+    }
+
+    /// The tab of this agent, for programs that show it.
+    pub fn tab(&self) -> Option<&str> {
+        self.tab.as_ref().map(|t| t.id.as_str())
+    }
+
     fn browse(&mut self, name: &str, args: &Value) -> Result<String> {
         let number = args["number"].as_u64();
         let number = || number.context("missing 'number'");
         if name == "browser_open" {
             let url = args["url"].as_str().context("missing 'url'")?;
-            let site = browser::site(url)?;
+            let site = maax_browser::site(url)?;
             self.approve(
                 &format!("site:{site}"),
                 &format!("Open {site} in the browser"),
                 url,
             )?;
-            if self.browser.is_none() {
-                self.browser = Some(Browser::open()?);
+            let port = self.browser()?;
+            if self.tab.is_none() {
+                self.tab = Some(Tab::open(port)?);
             }
         }
-        let browser = self
-            .browser
+        let tab = self
+            .tab
             .as_mut()
             .context("open a page first with browser_open")?;
         let result = match name {
-            "browser_open" => browser.go(args["url"].as_str().unwrap_or("")),
-            "browser_read" => browser.read(),
-            "browser_look" => {
-                let picture = browser.look()?;
-                self.pictures.push(picture);
+            "browser_open" => tab.go(args["url"].as_str().unwrap_or("")),
+            "browser_read" => tab.read(args["start"].as_u64().unwrap_or(0) as usize),
+            "browser_look" => tab.look().and_then(|shot| {
+                self.pictures
+                    .push(Picture::from_base64("the browser", &shot)?);
                 Ok("The page follows in the next message.".into())
-            }
+            }),
             "browser_click" | "browser_type" => {
                 let number = number()?;
                 // The page may have moved on to another site.
-                let site = browser::site(&browser.address()?)?;
+                let site = maax_browser::site(&tab.address()?)?;
                 let (action, detail) = match name {
                     "browser_click" => (
                         format!("Click on {site}"),
@@ -626,12 +761,12 @@ impl Tools {
                     ),
                 };
                 self.approve(&format!("use-site:{site}"), &action, &detail)?;
-                let browser = self.browser.as_mut().context("the browser was closed")?;
+                let tab = self.tab.as_mut().context("the browser was closed")?;
                 match name {
-                    "browser_click" => browser.click(number),
+                    "browser_click" => tab.click(number),
                     _ => {
                         let text = args["text"].as_str().context("missing 'text'")?;
-                        browser.fill(number, text, args["enter"] == true)
+                        tab.fill(number, text, args["enter"] == true)
                     }
                 }
             }
@@ -641,9 +776,35 @@ impl Tools {
             .as_ref()
             .is_err_and(|e| e.to_string().contains("was closed"))
         {
-            self.browser = None;
+            self.tab = None;
         }
         result
+    }
+
+    /// Runs a step of Playwright, with the same questions as for our own browser tools.
+    fn automate(&mut self, name: &str, tool: &str, args: &Value) -> Result<String> {
+        // What was opened may be looked at, as with our own tools.
+        if !(self.playwright.is_some() && playwright::only_looks(tool, args)) {
+            let asked =
+                playwright::question(tool, args, self.playwright.as_deref(), &self.snapshot)?;
+            self.approve(&asked.key, &asked.action, &asked.detail)?;
+        }
+        self.browser()?;
+        let (mut text, pictures) = self.mcp.call(name, args)?;
+        self.pictures.extend(pictures);
+        if playwright::lacks_page(&text) {
+            let look = format!("mcp__{}__browser_snapshot", playwright::NAME);
+            if let Ok((page, _)) = self.mcp.call(&look, &json!({})) {
+                text = playwright::with_page(&text, &page);
+            }
+        }
+        if let Some(site) = playwright::site(&text) {
+            self.playwright = Some(site);
+        }
+        if text.contains("[ref=") {
+            self.snapshot = text.clone();
+        }
+        Ok(text)
     }
 
     #[cfg(feature = "computer")]
@@ -776,7 +937,10 @@ impl Tools {
             reading
         } else if key == "write" {
             "all file changes in this folder"
-        } else if key.starts_with("site:") || key.starts_with("use-site:") {
+        } else if ["site:", "use-site:", "crawl:"]
+            .iter()
+            .any(|k| key.starts_with(k))
+        {
             "this site"
         } else if key.starts_with("mcp:") || key.starts_with("computer:") {
             "this tool"
@@ -820,7 +984,7 @@ fn tool_names(definitions: &Value) -> impl Iterator<Item = &str> {
 pub fn summary(arguments: &str) -> String {
     let args: Value = serde_json::from_str(arguments).unwrap_or_default();
     let main = args["path"].as_str().or(args["command"].as_str());
-    let main = main.or(args["to"].as_str());
+    let main = main.or(args["to"].as_str()).or(args["url"].as_str());
     let line = main.unwrap_or("").lines().next().unwrap_or("");
     visible(&line.chars().take(100).collect::<String>())
 }

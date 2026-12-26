@@ -9,7 +9,7 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
 pub type Result<T, E = Box<dyn Error + Send + Sync>> = std::result::Result<T, E>;
 
-pub const TOOLS: [(&str, &str); 13] = [
+pub const TOOLS: [(&str, &str); 14] = [
     ("read_file", "Read files"),
     ("list_dir", "List folders"),
     ("view_image", "Look at images"),
@@ -20,6 +20,7 @@ pub const TOOLS: [(&str, &str); 13] = [
     ("run_command", "Run commands"),
     ("run_pipeline", "Run video pipelines"),
     ("run_agent", "Use helpers"),
+    ("web", "Read websites"),
     ("browser", "Use the browser"),
     ("computer", "Use the computer"),
     ("mcp", "Use MCP tools"),

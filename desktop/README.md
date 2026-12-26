@@ -9,6 +9,7 @@ Rust with [egui](https://github.com/emilk/egui).
 - Switch models during a chat, and see how many tokens it uses
 - Run several agents at once and see which one needs you
 - Approve or refuse each file change and command
+- A browser inside the app, which agents can use too: watch them, or take over
 - Attach documents and other files: choose or drop them. PDF, Word, PowerPoint and text
   files are read for the model
 - Attach images: choose, drop or paste them, if the model can see images

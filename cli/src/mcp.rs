@@ -112,6 +112,12 @@ impl Mcp {
         }
     }
 
+    /// Whether this server was started and answers.
+    pub fn runs(&self, name: &str) -> bool {
+        let at = self.servers.iter().position(|s| s.name == name);
+        at.is_some_and(|i| self.links.get(i).is_some_and(Option::is_some))
+    }
+
     pub fn definitions(&self) -> impl Iterator<Item = &Value> {
         self.tools.iter().map(|t| &t.definition)
     }

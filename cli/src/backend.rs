@@ -162,8 +162,19 @@ impl Manager {
 }
 
 pub fn http(timeout: Duration) -> ureq::Agent {
+    agent(timeout, 10)
+}
+
+/// For web pages: does not follow a page that moved, so that we decide where it leads.
+pub fn page_reader(timeout: Duration) -> ureq::Agent {
+    agent(timeout, 0)
+}
+
+fn agent(timeout: Duration, redirects: u32) -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .max_redirects(redirects)
+        .max_redirects_will_error(redirects > 0)
         .timeout_global(Some(timeout))
         .tls_config(
             TlsConfig::builder()

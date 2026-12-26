@@ -92,8 +92,18 @@ added to `~/.maax/config.toml` or in the desktop app.
 - **MCP servers:** `/mcp add files npx -y some-server`, or `/mcp add web
   https://example.com/mcp`, gives the agent the tools of a
   [Model Context Protocol](https://modelcontextprotocol.io) server. `/mcp` lists them.
-- **Browser:** `/browser on` lets it open pages in Chrome, Edge, Brave or Chromium, in
-  a profile of its own. It asks for every new site and never types passwords.
+- **Websites:** it reads pages as clean text without a browser, also long ones and PDFs,
+  and up to 30 pages of one site at a time. It asks for every new site, and leaves out
+  what a site's `robots.txt` asks programs not to crawl.
+- **Browser:** `/browser on` lets it use pages in Chrome, Edge, Brave or Chromium, in
+  a profile of its own. The browser runs hidden. The desktop app shows it on its Browser
+  page, or put `browser_window = true` in the settings to see a window. It asks for every
+  new site and does not fill in password fields.
+- **Playwright:** `/playwright on` lets
+  [Playwright](https://github.com/microsoft/playwright-mcp) drive that browser, for longer
+  automations. It needs [Node.js](https://nodejs.org) 20 or newer, which downloads
+  Playwright when it is first used. The same questions are asked, and code is shown
+  before it runs.
 - **Computer:** `/computer on` lets it see your main screen and use the mouse and
   keyboard, on Windows, macOS and Linux (X11). It asks before each kind of action.
 - **Projects:** instructions in a folder's [AGENTS.md](https://agents.md) are followed.

@@ -3,9 +3,11 @@
 //! In:  {"type":"message","text":..,"files":[paths]}   documents, pictures and other files
 //!      {"type":"approval","id":1,"decision":"yes"|"no"|"always"}
 //!      {"type":"model","backend":name|null}   use one backend, or all in order
+//!      {"type":"browser","problem":null}      the app's browser runs, if it was asked for
 //!      {"type":"settings"}, {"type":"mcp"}, {"type":"clear"}, {"type":"compact"}, {"type":"status"}
 //! Out: ready, model, settings, tool, text, usage, approval, answer, compacted, status,
-//!      error (see the `send` calls below).
+//!      error (see the `send` calls below). With MAAX_APP_BROWSER set, also browser (please
+//!      start it) and tab (the one the agent uses).
 //! Progress notes go to standard error. Closing standard input ends the program.
 
 use crate::agent::{Agent, Event};
@@ -19,6 +21,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -36,6 +39,9 @@ enum Input {
     Model {
         backend: Option<String>,
     },
+    Browser {
+        problem: Option<String>,
+    },
     /// The settings changed: say which models there are now.
     Settings,
     /// Start the MCP servers and say what they offer.
@@ -49,26 +55,42 @@ fn send(value: Value) {
     let mut out = std::io::stdout().lock();
     // The other side is gone if this fails; nothing is left to report to.
     if writeln!(out, "{value}").and_then(|()| out.flush()).is_err() {
+        maax_browser::close_mine();
         std::process::exit(0);
     }
 }
 
+/// What the other side sends, sorted by who waits for it.
+struct Heard {
+    inputs: Receiver<Input>,
+    approvals: Receiver<(u64, Decision)>,
+    /// Whether the app's browser runs, or why not.
+    browsers: Receiver<Option<String>>,
+}
+
 /// Listens on a thread, so that closing the app ends a busy agent too.
-fn listen() -> (Receiver<Input>, Receiver<(u64, Decision)>) {
+fn listen() -> Heard {
     let (inputs, input_queue) = channel();
     let (approvals, approval_queue) = channel();
+    let (browsers, browser_queue) = channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             match serde_json::from_str(&line) {
                 Ok(Input::Approval { id, decision }) => drop(approvals.send((id, decision))),
+                Ok(Input::Browser { problem }) => drop(browsers.send(problem)),
                 Ok(input) => drop(inputs.send(input)),
                 Err(e) => send(json!({"type": "error", "text": format!("bad input: {e}")})),
             }
         }
+        maax_browser::close_mine();
         std::process::exit(0);
     });
-    (input_queue, approval_queue)
+    Heard {
+        inputs: input_queue,
+        approvals: approval_queue,
+        browsers: browser_queue,
+    }
 }
 
 fn save(agent: &Agent, session: &mut Session) {
@@ -87,7 +109,23 @@ fn ready(agent: &Agent, session: &Session) {
 }
 
 pub fn run(mut agent: Agent, mut session: Session, config: Option<PathBuf>) -> Result<()> {
-    let (inputs, approvals) = listen();
+    let Heard {
+        inputs,
+        approvals,
+        browsers,
+    } = listen();
+    if std::env::var_os("MAAX_APP_BROWSER").is_some() {
+        agent.tools.browser_host = Some(Box::new(move || {
+            // An answer that came too late belongs to an earlier question.
+            while browsers.try_recv().is_ok() {}
+            send(json!({"type": "browser"}));
+            match browsers.recv_timeout(Duration::from_secs(40)) {
+                Ok(None) => Ok(()),
+                Ok(Some(problem)) => bail!("{problem}"),
+                Err(_) => bail!("the app did not start its browser"),
+            }
+        }));
+    }
     let mut id = 0;
     agent.tools.ask = Box::new(move |action, detail, always| {
         id += 1;
@@ -102,7 +140,8 @@ pub fn run(mut agent: Agent, mut session: Session, config: Option<PathBuf>) -> R
             }
         }
     });
-    agent.events = Box::new(|event| match event {
+    let mut shown = None;
+    agent.events = Box::new(move |event| match event {
         Event::Text(text) => send(json!({"type": "text", "text": text})),
         Event::Tool {
             backend,
@@ -111,7 +150,12 @@ pub fn run(mut agent: Agent, mut session: Session, config: Option<PathBuf>) -> R
         } => {
             send(json!({"type": "tool", "backend": backend, "name": name, "about": about}));
         }
-        Event::Done { .. } => {}
+        Event::Done { tab, .. } => {
+            if tab != shown {
+                send(json!({"type": "tab", "id": tab}));
+                shown = tab;
+            }
+        }
         Event::Usage {
             backend,
             model,
@@ -177,7 +221,7 @@ fn handle(input: Input, agent: &mut Agent, session: &mut Session) -> Result<()> 
         Input::Status => {
             send(json!({"type": "status", "items": agent.backends.status()}));
         }
-        Input::Approval { .. } => {}
+        Input::Approval { .. } | Input::Browser { .. } => {}
     }
     Ok(())
 }

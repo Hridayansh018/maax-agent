@@ -191,7 +191,7 @@ fn begin(
                 "title": format!("{name} {about}").trim(), "kind": kind(&name), "status": "in_progress"}),
             );
         }
-        Event::Done { ok } => {
+        Event::Done { ok, .. } => {
             let call = format!("call-{}", at.load(Ordering::Relaxed));
             let status = if ok { "completed" } else { "failed" };
             update(
@@ -240,7 +240,7 @@ fn kind(tool: &str) -> &'static str {
         "read_file" | "list_dir" | "view_image" | "view_video" => "read",
         "write_file" | "edit_file" => "edit",
         "run_command" | "run_pipeline" => "execute",
-        name if name.starts_with("browser_") => "fetch",
+        name if name.starts_with("browser_") || name.starts_with("web_") => "fetch",
         _ => "other",
     }
 }
