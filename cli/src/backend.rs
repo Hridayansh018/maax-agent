@@ -1,6 +1,7 @@
 //! Talks to OpenAI-compatible APIs, starting and switching backends as needed.
 
 use crate::config::{Backend, Config};
+use crate::stream::{self, Listener, Outcome, Part, Patience, STOPPED, Silent};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -9,7 +10,10 @@ use std::time::{Duration, Instant};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 const COOLDOWN: Duration = Duration::from_secs(60);
+const SILENT_COOLDOWN: Duration = Duration::from_secs(600);
 const LONGEST_RETRY_WAIT: u64 = 10;
+/// How long a model may stay silent while there are others to try.
+const PATIENCE: Duration = Duration::from_secs(45);
 /// Google's documented placeholder for tool calls that another model made.
 const NO_SIGNATURE: &str = "skip_thought_signature_validator";
 
@@ -35,12 +39,24 @@ pub struct Manager {
     resting: HashMap<String, Instant>,
     /// Problems that were already mentioned.
     told: HashSet<String>,
+    /// Backends that only answer in one piece, or do not count tokens on the way.
+    whole: HashSet<String>,
+    uncounted: HashSet<String>,
 }
 
 struct Failure {
     error: anyhow::Error,
     /// Worth one more try on the same backend after this long.
     retry_after: Option<Duration>,
+    /// The service does not know how to send an answer in parts.
+    refuses_parts: bool,
+}
+
+/// How to ask for an answer.
+#[derive(Clone, Copy)]
+struct How {
+    whole: bool,
+    counted: bool,
 }
 
 impl Manager {
@@ -49,17 +65,28 @@ impl Manager {
             backends: config.backends.clone(),
             resting: HashMap::new(),
             told: HashSet::new(),
+            whole: HashSet::new(),
+            uncounted: HashSet::new(),
         }
     }
 
     /// Uses changed settings from now on.
     pub fn update(&mut self, config: &Config) {
-        self.backends = config.backends.clone();
-        self.resting.clear();
+        let about = |backends: &[Backend]| format!("{backends:?}");
+        if about(&self.backends) == about(&config.backends) {
+            return;
+        }
+        *self = Self::new(config);
     }
 
     /// Asks the first backend that works. `only` restricts it to one by name.
-    pub fn chat(&mut self, messages: &[Value], tools: &Value, only: Option<&str>) -> Result<Reply> {
+    pub fn chat(
+        &mut self,
+        messages: &[Value],
+        tools: &Value,
+        only: Option<&str>,
+        listener: &mut Listener,
+    ) -> Result<Reply> {
         let mut candidates: Vec<Backend> = self
             .backends
             .iter()
@@ -77,8 +104,9 @@ impl Manager {
         candidates.sort_by_key(|b| self.resting.get(&b.name).is_some_and(|until| *until > now));
 
         let mut problems: Vec<String> = Vec::new();
-        for backend in &candidates {
-            match self.try_backend(backend, messages, tools) {
+        for (i, backend) in candidates.iter().enumerate() {
+            let others = candidates[i + 1..].iter().any(|b| b.api_key().is_ok());
+            match self.try_backend(backend, messages, tools, others, listener) {
                 Ok(reply) => {
                     self.resting.remove(&backend.name);
                     // Say why others were passed over. If all fail, the error does.
@@ -89,11 +117,20 @@ impl Manager {
                     }
                     return Ok(reply);
                 }
+                Err(_) if listener.stopped() => bail!(STOPPED),
                 Err(error) => {
+                    if i + 1 < candidates.len() {
+                        (listener.hear)(Part::Again);
+                    }
                     let note = format!("{}: {error:#}", backend.name);
                     problems.push(note);
+                    // Finding out again that a model is silent would take long.
+                    let rest = match error.is::<Silent>() {
+                        true => SILENT_COOLDOWN,
+                        false => COOLDOWN,
+                    };
                     self.resting
-                        .insert(backend.name.clone(), Instant::now() + COOLDOWN);
+                        .insert(backend.name.clone(), Instant::now() + rest);
                 }
             }
         }
@@ -112,19 +149,58 @@ impl Manager {
         ))
     }
 
-    fn try_backend(&self, backend: &Backend, messages: &[Value], tools: &Value) -> Result<Reply> {
+    fn try_backend(
+        &mut self,
+        backend: &Backend,
+        messages: &[Value],
+        tools: &Value,
+        others: bool,
+        listener: &mut Listener,
+    ) -> Result<Reply> {
         let key = backend.api_key()?;
-        ensure_live(backend, key.as_deref())?;
-        match request(backend, key.as_deref(), messages, tools) {
-            Ok(reply) => Ok(reply),
-            Err(Failure {
-                retry_after: Some(wait),
-                ..
-            }) => {
-                std::thread::sleep(wait);
-                request(backend, key.as_deref(), messages, tools).map_err(|f| f.error)
+        ensure_live(backend, key.as_deref(), listener)?;
+        let limit = Duration::from_secs(backend.request_timeout_secs);
+        let patience = Patience {
+            // A model of the user's own may have to load first.
+            first: match others && backend.start.is_none() {
+                true => PATIENCE.min(limit),
+                false => limit,
+            },
+            between: limit,
+        };
+        let mut retried = false;
+        loop {
+            let how = How {
+                whole: self.whole.contains(&backend.name),
+                counted: !self.uncounted.contains(&backend.name),
+            };
+            let result = request(
+                backend,
+                key.as_deref(),
+                messages,
+                tools,
+                how,
+                patience,
+                listener,
+            );
+            let failure = match result {
+                Ok(reply) => return Ok(reply),
+                Err(failure) => failure,
+            };
+            match failure.retry_after {
+                // Not every service knows how to send an answer in parts.
+                _ if failure.refuses_parts && how.counted && !how.whole => {
+                    self.uncounted.insert(backend.name.clone());
+                }
+                _ if failure.refuses_parts && !how.whole => {
+                    self.whole.insert(backend.name.clone());
+                }
+                Some(wait) if !retried => {
+                    retried = true;
+                    listener.sleep(wait)?;
+                }
+                _ => return Err(failure.error),
             }
-            Err(failure) => Err(failure.error),
         }
     }
 
@@ -219,7 +295,7 @@ fn health(backend: &Backend, key: Option<&str>) -> Result<()> {
 }
 
 /// Starts a self-hosted backend if it is down, and waits until it answers.
-fn ensure_live(backend: &Backend, key: Option<&str>) -> Result<()> {
+fn ensure_live(backend: &Backend, key: Option<&str>, listener: &Listener) -> Result<()> {
     let Some(start) = &backend.start else {
         return Ok(());
     };
@@ -254,7 +330,7 @@ fn ensure_live(backend: &Backend, key: Option<&str>) -> Result<()> {
         if begun.elapsed() >= limit {
             bail!("still not live after {}s", limit.as_secs());
         }
-        std::thread::sleep(Duration::from_secs(2).min(limit));
+        listener.sleep(Duration::from_secs(2).min(limit))?;
     }
 }
 
@@ -263,10 +339,14 @@ fn request(
     key: Option<&str>,
     messages: &[Value],
     tools: &Value,
+    how: How,
+    patience: Patience,
+    listener: &mut Listener,
 ) -> Result<Reply, Failure> {
     let fatal = |error| Failure {
         error,
         retry_after: None,
+        refuses_parts: false,
     };
     let messages: Vec<Value> = messages
         .iter()
@@ -282,22 +362,36 @@ fn request(
         body["max_tokens"] = json!(limit);
     }
 
+    if !how.whole {
+        body["stream"] = json!(true);
+        if how.counted {
+            body["stream_options"] = json!({"include_usage": true});
+        }
+    }
+
     let url = backend.url("chat/completions");
-    let call = http(Duration::from_secs(backend.request_timeout_secs)).post(&url);
-    let call = with_key(call, &url, key);
-    let mut response = call
-        .send_json(&body)
-        .map_err(|e| fatal(anyhow!(e).context("request failed")))?;
-    let status = response.status().as_u16();
-    let retry_after = response
-        .headers()
-        .get("retry-after")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
-    let text = response
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| fatal(anyhow!(e).context("cannot read the reply")))?;
+    // A long answer may take longer than the wait for any part of it.
+    let longest = Duration::from_secs(backend.request_timeout_secs) * 6;
+    let call = with_key(http(longest).post(&url), &url, key);
+    let (status, retry_after, text) = match stream::exchange(call, &body, patience, listener) {
+        Err(error) => return Err(fatal(error)),
+        Ok(Outcome::Message(answer)) => {
+            let usage = tokens(&answer.usage);
+            let truncated = answer.finish.as_deref() == Some("length");
+            return Ok(Reply {
+                message: answer.message(),
+                backend: backend.name.clone(),
+                model: backend.model.clone(),
+                usage,
+                truncated,
+            });
+        }
+        Ok(Outcome::Whole {
+            status,
+            retry_after,
+            text,
+        }) => (status, retry_after, text),
+    };
 
     if !(200..300).contains(&status) {
         let wait = match status {
@@ -311,6 +405,7 @@ fn request(
         return Err(Failure {
             error: anyhow!("{}", explain(status, &text)),
             retry_after: wait.map(Duration::from_secs),
+            refuses_parts: matches!(status, 400 | 404 | 422 | 501) && text.contains("stream"),
         });
     }
     let reply: Value = serde_json::from_str(&text)
@@ -326,11 +421,15 @@ fn request(
         message,
         backend: backend.name.clone(),
         model: backend.model.clone(),
-        usage: reply["usage"]["prompt_tokens"]
-            .as_u64()
-            .zip(reply["usage"]["completion_tokens"].as_u64()),
+        usage: tokens(&reply["usage"]),
         truncated: choice["finish_reason"] == "length",
     })
+}
+
+/// Tokens read and written.
+fn tokens(usage: &Value) -> Option<(u64, u64)> {
+    let count = |key: &str| usage[key].as_u64();
+    count("prompt_tokens").zip(count("completion_tokens"))
 }
 
 /// Says what a failed request means, and what to do about it.

@@ -171,6 +171,27 @@ fn stops_and_continues_the_same_chat() {
     write(&mut app, "c");
     press(&mut app, KeyCode::Enter);
     app.outbox.clear();
+    // The answer appears while it is written.
+    for part in ["Once upon", " a time"] {
+        say(&mut app, json!({"type": "delta", "text": part}));
+    }
+    assert!(screen(&mut app, 80, 30).contains("Once upon a time"));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.outbox, [json!({"type": "stop"})]);
+    assert!(app.restart.is_none());
+    say(&mut app, json!({"type": "stopped"}));
+    assert_eq!(app.state, State::Ready);
+    let shown = screen(&mut app, 80, 30);
+    assert_eq!(shown.matches("Once upon a time").count(), 1);
+    assert!(shown.contains("choose another model"));
+
+    // An agent that does not react is started again.
+    write(&mut app, "d");
+    press(&mut app, KeyCode::Enter);
+    say(&mut app, json!({"type": "delta", "text": "Wrong"}));
+    say(&mut app, json!({"type": "again"}));
+    assert!(!screen(&mut app, 80, 30).contains("Wrong"));
+    press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Esc);
     let target = app.restart.take().unwrap();
     assert_eq!(target.session.as_deref(), Some("s1"));

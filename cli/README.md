@@ -91,7 +91,8 @@ added to `~/.maax/config.toml` or in the desktop app.
   to agents you set up. They follow the same rules and ask you the same questions.
 - **MCP servers:** `/mcp add files npx -y some-server`, or `/mcp add web
   https://example.com/mcp`, gives the agent the tools of a
-  [Model Context Protocol](https://modelcontextprotocol.io) server. `/mcp` lists them.
+  [Model Context Protocol](https://modelcontextprotocol.io) server. `/mcp` lists them. A server
+  starts when one of its tools is needed; `/mcp` also asks for its newest tools.
 - **Websites:** it reads pages as clean text without a browser, also long ones and PDFs,
   and up to 30 pages of one site at a time. It asks for every new site, and leaves out
   what a site's `robots.txt` asks programs not to crawl.
@@ -103,7 +104,7 @@ added to `~/.maax/config.toml` or in the desktop app.
   [Playwright](https://github.com/microsoft/playwright-mcp) drive that browser, for longer
   automations. It needs [Node.js](https://nodejs.org) 20 or newer, which downloads
   Playwright when it is first used. The same questions are asked, and code is shown
-  before it runs.
+  before it runs. It starts only when the agent needs it.
 - **Computer:** `/computer on` lets it see your main screen and use the mouse and
   keyboard, on Windows, macOS and Linux (X11). It asks before each kind of action.
 - **Projects:** instructions in a folder's [AGENTS.md](https://agents.md) are followed.

@@ -15,7 +15,9 @@ const CLOSED: &str = "the browser was closed";
 /// Asks the browser's small web server, which exists only on this PC.
 pub fn fetch(port: u16, method: &str, path: &str) -> Result<Value> {
     let limit = Duration::from_secs(3);
-    let mut stream = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), limit)?;
+    // On this PC a connection takes no time. Windows waits long if nobody is there.
+    let quick = Duration::from_millis(300);
+    let mut stream = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), quick)?;
     stream.set_read_timeout(Some(limit))?;
     write!(
         stream,

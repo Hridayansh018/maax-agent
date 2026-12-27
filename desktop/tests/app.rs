@@ -333,6 +333,67 @@ fn attaches_documents_and_shows_only_their_names() {
     wait_for(&mut app, "What is in this file?\n[Attached: plan.docx]");
 }
 
+#[test]
+fn stop_cancels_the_answer_and_keeps_the_chat() {
+    // The first model begins to answer, and then goes silent.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 65536]);
+        let part = json!({"choices": [{"delta": {"content": "Once upon a time"}}]});
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+        write!(stream, "{head}data: {part}\n\n").unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+    });
+    let (mut app, paths) = open("stop", &silent);
+    let second = maax_desktop::data::Api {
+        name: "second".into(),
+        url: api(vec![json!({"content": "Here I am."})]),
+        model: "m2".into(),
+        ..Default::default()
+    };
+    paths.save_api(&second, None).unwrap();
+    app.run();
+    click(&mut app, "Chat with AI");
+    wait_for(&mut app, "Ready");
+    let choose = |app: &mut App, name: &str| {
+        app.get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Model")
+            .click();
+        app.run();
+        click(app, name);
+    };
+    choose(&mut app, "m (mock)");
+    app.state_mut().type_message("hi");
+    app.run_steps(3);
+    app.get_by_label("Send").click();
+    let end = Instant::now() + Duration::from_secs(10);
+    while app.query_by_label("Once upon a time").is_none() {
+        assert!(
+            Instant::now() < end,
+            "the text did not appear while it was written"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        app.run_steps(1);
+    }
+    app.get_by_label("Stop").click();
+    while app
+        .query_by_label("Stopped. You can go on, or choose another model below.")
+        .is_none()
+    {
+        assert!(Instant::now() < end, "it did not stop");
+        std::thread::sleep(Duration::from_millis(50));
+        app.run_steps(1);
+    }
+    assert_eq!(app.query_all_by_label("Once upon a time").count(), 1);
+    choose(&mut app, "m2 (second)");
+    app.state_mut().type_message("again");
+    app.run();
+    click(&mut app, "Send");
+    wait_for(&mut app, "Here I am.");
+    assert_eq!(paths.sessions().len(), 1);
+}
+
 /// Needs Chrome, Edge or a relative: cargo test -- --ignored
 #[test]
 #[ignore]

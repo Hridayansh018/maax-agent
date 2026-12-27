@@ -9,10 +9,13 @@ use crate::process::kill_tree;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 const HANDSHAKE_VERSION: &str = "2025-11-25";
@@ -53,11 +56,16 @@ pub struct Mcp {
     links: Vec<Option<Link>>,
     tools: Vec<Tool>,
     problems: Vec<String>,
-    started: bool,
+    /// Whether we asked what this server offers.
+    known: Vec<bool>,
+    hidden_vars: Vec<String>,
+    /// Set from outside to give up on a call.
+    pub stop: Arc<AtomicBool>,
 }
 
 struct Link {
     wire: Wire,
+    stop: Arc<AtomicBool>,
     /// Speaks the version without a handshake.
     modern: bool,
     next: u64,
@@ -77,37 +85,90 @@ enum Wire {
 }
 
 impl Mcp {
-    pub fn new(servers: &[Server]) -> Self {
+    pub fn new(servers: &[Server], hidden_vars: &[String]) -> Self {
         let servers: Vec<_> = servers.iter().filter(|s| !s.paused).cloned().collect();
         Self {
+            links: servers.iter().map(|_| None).collect(),
+            known: vec![false; servers.len()],
+            hidden_vars: hidden_vars.to_vec(),
             servers,
             ..Self::default()
         }
     }
 
-    /// Starts the servers and asks for their tools, once.
-    pub fn start(&mut self, hidden_vars: &[String]) {
-        if std::mem::replace(&mut self.started, true) {
-            return;
+    /// Finds out what the servers offer, for the model. A server that was used before
+    /// is not started for that: it starts when one of its tools is needed.
+    pub fn prepare(&mut self) {
+        for i in 0..self.servers.len() {
+            if std::mem::replace(&mut self.known[i], true) {
+                continue;
+            }
+            match remembered(&self.servers[i]) {
+                Some(tools) => self.offer(i, &tools),
+                None => drop(self.wake(i)),
+            }
         }
-        for (i, server) in self.servers.iter().enumerate() {
-            eprintln!("[maax] starting the MCP server {}", server.name);
-            let begun = Link::open(server, hidden_vars).and_then(|mut link| {
-                let tools = link.tools()?;
-                Ok((link, tools))
-            });
-            match begun {
-                Ok((link, tools)) => {
-                    self.links.push(Some(link));
-                    self.tools
-                        .extend(tools.into_iter().filter_map(|t| describe(i, server, &t)));
-                }
-                Err(error) => {
-                    self.links.push(None);
-                    let problem = format!("{}: {error:#}", server.name);
-                    eprintln!("[maax] MCP {problem}");
-                    self.problems.push(problem);
-                }
+    }
+
+    /// Starts all servers, to see what they offer now.
+    pub fn refresh(&mut self) {
+        for i in 0..self.servers.len() {
+            self.known[i] = true;
+            let _ = self.wake(i);
+        }
+    }
+
+    /// Adds a server and starts it.
+    pub fn open(&mut self, server: Server) -> Result<()> {
+        self.close(&server.name);
+        self.servers.push(server);
+        self.links.push(None);
+        self.known.push(true);
+        self.wake(self.servers.len() - 1)
+    }
+
+    /// Ends a server that was added last.
+    pub fn close(&mut self, name: &str) {
+        if self.servers.last().is_some_and(|s| s.name == name) {
+            self.servers.pop();
+            self.links.pop();
+            self.known.pop();
+            self.tools.retain(|t| t.server != self.servers.len());
+        }
+    }
+
+    fn offer(&mut self, i: usize, tools: &[Value]) {
+        self.tools.retain(|t| t.server != i);
+        let server = &self.servers[i];
+        let described = tools.iter().filter_map(|t| describe(i, server, t));
+        self.tools.extend(described);
+    }
+
+    fn wake(&mut self, i: usize) -> Result<()> {
+        if self.links[i].is_some() {
+            return Ok(());
+        }
+        let server = &self.servers[i];
+        let name = server.name.clone();
+        eprintln!("[maax] starting the MCP server {name}");
+        self.problems
+            .retain(|p| !p.starts_with(&format!("{name}: ")));
+        let begun = Link::open(server, &self.hidden_vars).and_then(|mut link| {
+            let tools = link.tools()?;
+            Ok((link, tools))
+        });
+        match begun {
+            Ok((link, tools)) => {
+                remember(server, &tools);
+                self.links[i] = Some(link);
+                self.offer(i, &tools);
+                Ok(())
+            }
+            Err(error) => {
+                let problem = format!("{name}: {error:#}");
+                eprintln!("[maax] MCP {problem}");
+                self.problems.push(problem);
+                Err(error)
             }
         }
     }
@@ -129,14 +190,16 @@ impl Mcp {
     }
 
     pub fn call(&mut self, public: &str, arguments: &Value) -> Result<(String, Vec<Picture>)> {
-        let tool = self
-            .tools
-            .iter()
-            .find(|t| t.public == public)
-            .with_context(|| format!("there is no tool named '{public}'"))?;
+        let find = |tools: &[Tool]| tools.iter().position(|t| t.public == public);
+        let missing = || format!("there is no tool named '{public}'");
+        let server = self.tools[find(&self.tools).with_context(missing)?].server;
+        self.wake(server)?;
+        // It may offer other tools than last time.
+        let tool = &self.tools[find(&self.tools).with_context(missing)?];
         let link = self.links[tool.server]
             .as_mut()
             .context("the server is not running")?;
+        link.stop = self.stop.clone();
         let request = json!({"name": tool.name, "arguments": arguments});
         let result = link.request("tools/call", request, CALL)?;
         let (mut texts, mut pictures) = (Vec::new(), Vec::new());
@@ -183,11 +246,55 @@ impl Mcp {
             let state = match (running, problem) {
                 (true, _) => format!("{} tools: {}", tools.len(), tools.join(", ")),
                 (_, Some(problem)) => problem[s.name.len() + 2..].to_string(),
-                _ => "starts with your first message".into(),
+                _ if self.tools.iter().any(|t| t.server == i) => {
+                    format!(
+                        "starts when needed. {} tools: {}",
+                        tools.len(),
+                        tools.join(", ")
+                    )
+                }
+                _ => "starts when needed".into(),
             };
             (s.name.clone(), state)
         };
         self.servers.iter().enumerate().map(row).collect()
+    }
+}
+
+/// Where the tools of each server are kept, under a name that gives nothing away about
+/// its settings.
+fn notes(server: &Server) -> Option<(std::path::PathBuf, String)> {
+    let about = format!(
+        "{:?}",
+        (&server.name, &server.command, &server.url, &server.env)
+    );
+    let name = Sha256::digest(about.as_bytes());
+    let name: String = name.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    Some((crate::config::home().ok()?.join("mcp-tools.json"), name))
+}
+
+fn remembered(server: &Server) -> Option<Vec<Value>> {
+    let (file, name) = notes(server)?;
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    all[name].as_array().cloned()
+}
+
+/// Without this, the server only starts earlier the next time.
+fn remember(server: &Server, tools: &[Value]) {
+    let Some((file, name)) = notes(server) else {
+        return;
+    };
+    let old = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut all: Value = serde_json::from_str(&old).unwrap_or(json!({}));
+    if !all.is_object() {
+        all = json!({});
+    }
+    all[name] = json!(tools);
+    let text = all.to_string();
+    if text != old {
+        let _ = file.parent().map(std::fs::create_dir_all);
+        let temp = file.with_extension("tmp");
+        let _ = std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, &file));
     }
 }
 
@@ -246,6 +353,7 @@ impl Link {
         };
         let mut link = Self {
             wire,
+            stop: Arc::default(),
             modern: false,
             next: 1,
         };
@@ -287,7 +395,9 @@ impl Link {
         self.next += 1;
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let modern = self.modern;
-        let answer = self.wire.exchange(&message, id, modern, limit)?;
+        let answer = self
+            .wire
+            .exchange(&message, id, modern, limit, &self.stop)?;
         if answer["error"].is_object() {
             let text = answer["error"]["message"]
                 .as_str()
@@ -378,6 +488,7 @@ impl Wire {
         id: u64,
         modern: bool,
         limit: Duration,
+        stop: &AtomicBool,
     ) -> Result<Value> {
         if let Self::Web { .. } = self {
             let answers = self.post(message, modern, limit)?;
@@ -391,13 +502,17 @@ impl Wire {
         stdin.flush()?;
         let end = Instant::now() + limit;
         loop {
-            let left = end.saturating_duration_since(Instant::now());
-            let answer = lines.recv_timeout(left).map_err(|e| match e {
-                std::sync::mpsc::RecvTimeoutError::Timeout => {
-                    anyhow!("no answer within {} s", limit.as_secs())
+            let answer = match lines.recv_timeout(Duration::from_millis(100)) {
+                Ok(answer) => answer,
+                Err(RecvTimeoutError::Timeout) if stop.load(Ordering::Relaxed) => {
+                    bail!(crate::agent::STOPPED)
                 }
-                _ => anyhow!("the server has stopped"),
-            })?;
+                Err(RecvTimeoutError::Timeout) if Instant::now() < end => continue,
+                Err(RecvTimeoutError::Timeout) => {
+                    bail!("no answer within {} s", limit.as_secs())
+                }
+                Err(_) => bail!("the server has stopped"),
+            };
             if answer["id"] == id && answer.get("method").is_none() {
                 return Ok(answer);
             }

@@ -5,6 +5,7 @@
 use crate::backend::Manager;
 use crate::media::{self, Picture};
 use crate::process;
+use crate::stream::Listener;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::json;
@@ -12,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 #[derive(Debug, Deserialize)]
@@ -129,7 +131,14 @@ impl Pipeline {
     }
 
     /// Runs the unfinished steps and returns the folder with the results.
-    pub fn run(&self, base: &Path, backends: &mut Manager, secrets: &[String]) -> Result<PathBuf> {
+    /// `stop` can end it early. Then it continues from there the next time.
+    pub fn run(
+        &self,
+        base: &Path,
+        backends: &mut Manager,
+        secrets: &[String],
+        stop: &AtomicBool,
+    ) -> Result<PathBuf> {
         // The same variables always use the same folder; that is how a run resumes.
         let id = hash([json!(self.vars).to_string().as_bytes()]);
         let folder = base
@@ -162,7 +171,7 @@ impl Pipeline {
                 old.push(".prev");
                 std::fs::rename(&output, old)?;
             }
-            self.run_step(step, &folder, &output, backends, secrets)
+            self.run_step(step, &folder, &output, backends, secrets, stop)
                 .with_context(|| format!("step '{}' failed; run again to resume", step.name))?;
             done.insert(step.name.clone(), print);
             replace(&state_file, &serde_json::to_string_pretty(&done)?)?;
@@ -177,6 +186,7 @@ impl Pipeline {
         output: &Path,
         backends: &mut Manager,
         secrets: &[String],
+        stop: &AtomicBool,
     ) -> Result<()> {
         if let Some(prompt) = &step.prompt {
             let mut prompt = self.render(prompt, folder)?;
@@ -191,7 +201,15 @@ impl Pipeline {
                 pictures.extend(media::frames(&folder.join(video), FRAMES)?);
             }
             let messages = [media::message(&prompt, &pictures)];
-            let reply = backends.chat(&messages, &json!([]), step.backend.as_deref())?;
+            let reply = backends.chat(
+                &messages,
+                &json!([]),
+                step.backend.as_deref(),
+                &mut Listener {
+                    hear: &mut |_| {},
+                    stop,
+                },
+            )?;
             if reply.truncated {
                 bail!("the answer was cut off by the model's output limit");
             }
@@ -220,7 +238,12 @@ impl Pipeline {
             .filter(|v| !step.env.contains(v))
             .cloned()
             .collect();
-        let result = process::run(command, &hidden, Duration::from_secs(step.timeout_secs))?;
+        let result = process::run_until(
+            command,
+            &hidden,
+            Duration::from_secs(step.timeout_secs),
+            stop,
+        )?;
         if !result.success() {
             let lines: Vec<&str> = result.text.lines().collect();
             let tail = lines[lines.len().saturating_sub(15)..].join("\n");

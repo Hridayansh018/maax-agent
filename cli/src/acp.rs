@@ -200,7 +200,7 @@ fn begin(
                 "toolCallId": call, "status": status}),
             );
         }
-        Event::Usage { .. } => {}
+        Event::Asking | Event::Part(_) | Event::Again | Event::Usage { .. } => {}
     });
 
     let (waiting, session_name, stop) = (waiting.clone(), name.clone(), agent.stop.clone());

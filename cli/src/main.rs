@@ -15,6 +15,7 @@ mod playwright;
 mod process;
 mod serve;
 mod store;
+mod stream;
 mod telegram;
 mod tools;
 mod tui;
@@ -226,8 +227,8 @@ fn start(cli: Cli) -> Result<()> {
                 McpChange::Remove { name } => config::remove_server(file, name)?,
                 McpChange::List => {
                     let config = Config::load(file)?;
-                    let mut servers = mcp::Mcp::new(&config.servers);
-                    servers.start(&config.secret_vars());
+                    let mut servers = mcp::Mcp::new(&config.servers, &config.secret_vars());
+                    servers.refresh();
                     for (name, state) in servers.status() {
                         println!("{name}: {}", tools::visible(&state));
                     }
@@ -385,7 +386,12 @@ fn start(cli: Cli) -> Result<()> {
                 })
                 .collect::<Result<_>>()?;
             let pipeline = pipeline::Pipeline::load(&pipeline, &vars)?;
-            let folder = pipeline.run(&here, &mut backends, &config.secret_vars())?;
+            let folder = pipeline.run(
+                &here,
+                &mut backends,
+                &config.secret_vars(),
+                &Default::default(),
+            )?;
             println!("{}", folder.display());
             Ok(())
         }

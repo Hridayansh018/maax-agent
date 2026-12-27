@@ -591,8 +591,24 @@ impl Desktop {
                     for (i, item) in agent.entries.iter().enumerate() {
                         ui.push_id(i, |ui| show_entry(ui, item, p, &mut decision));
                     }
+                    if !agent.partial.trim().is_empty() {
+                        ui.push_id("partial", |ui| markdown(ui, &agent.partial));
+                    }
                     if agent.state == State::Working {
-                        ui.label(RichText::new("Working...").color(p.quiet));
+                        let time = agent.since.elapsed().as_secs();
+                        let text = match time {
+                            0..5 => "Working...".to_string(),
+                            _ => format!("Working... {time} s"),
+                        };
+                        ui.label(RichText::new(text).color(p.quiet));
+                        let slow = agent.asking.map(|a| a.elapsed().as_secs());
+                        if let Some(waited) = slow.filter(|s| *s >= 20) {
+                            let text = format!(
+                                "The model has not answered for {waited} s. It may be overloaded. \
+                                 You can stop, and choose another model below."
+                            );
+                            ui.add(Label::new(RichText::new(text).color(p.warn)).wrap());
+                        }
                         ui.ctx().request_repaint_after(Duration::from_secs(1));
                     }
                     ui.add_space(8.0);
@@ -927,7 +943,7 @@ impl Desktop {
                 "playwright",
                 self.playwright,
                 "Playwright",
-                "Microsoft's browser automation, for longer tasks such as testing a website. It drives the same browser, so turn on Browser use too. Needs Node.js from nodejs.org, and is downloaded when you first use it.",
+                "Microsoft's browser automation, for longer tasks such as testing a website. It starts only when an agent needs it, and drives the same browser, so turn on Browser use too. Needs Node.js from nodejs.org, and is downloaded when it is first used.",
             ),
             (
                 "computer_use",
@@ -1177,8 +1193,31 @@ fn chat_top(ui: &mut Ui, agent: &mut Running, p: &Palette) -> bool {
         ui.label(strong(&agent.name).size(19.0));
         let (text, color) = state_label(agent.state, p);
         ui.colored_label(color, text);
-        if matches!(agent.state, State::Working | State::NeedsYou) && ui.button("Stop").clicked() {
-            agent.stop();
+        if matches!(agent.state, State::Working | State::NeedsYou) {
+            match agent.stopping.map(|s| s.elapsed().as_secs()) {
+                None => {
+                    if ui
+                        .button("Stop")
+                        .on_hover_text("Gives up on this answer. The chat stays open")
+                        .clicked()
+                    {
+                        agent.interrupt();
+                    }
+                }
+                Some(0..5) => {
+                    ui.weak("Stopping...");
+                }
+                // Something it does right now cannot be interrupted.
+                Some(_) => {
+                    if ui
+                        .button("End this chat now")
+                        .on_hover_text("You find it in History, up to the last answer")
+                        .clicked()
+                    {
+                        agent.stop();
+                    }
+                }
+            }
         }
         if agent.tab.is_some() && agent.state != State::Stopped {
             look = ui

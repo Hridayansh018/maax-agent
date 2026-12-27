@@ -1,6 +1,6 @@
 [package]
 name = "maax-documents"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Creates, reads, changes and converts documents and pictures for MaaX"
 license = "MIT"

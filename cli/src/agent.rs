@@ -2,6 +2,8 @@
 
 use crate::backend::{Manager, Reply};
 use crate::media::{self, Picture};
+pub use crate::stream::STOPPED;
+use crate::stream::{Listener, Part};
 use crate::tools::{Tools, summary, visible};
 use anyhow::{Result, bail};
 use serde::Serialize;
@@ -19,8 +21,8 @@ const MAX_PICTURES: usize = 10;
 const PICTURE_SIZE: usize = 6_000;
 /// Starts the message that carries pictures the model asked to see.
 const REQUESTED: &str = "Here is what you asked to see.";
-/// The error when the user stopped the agent.
-pub const STOPPED: &str = "stopped";
+/// Ends an answer that the user stopped, for the model and in the chat.
+const STOPPED_HERE: &str = "[You stopped the answer here.]";
 /// Instructions that a project has for agents: https://agents.md
 const PROJECT_FILE: &str = "AGENTS.md";
 const PROJECT_LIMIT: usize = 20_000;
@@ -34,6 +36,12 @@ pub enum Event {
         name: String,
         about: String,
     },
+    /// A model is being asked. It can take a while to answer.
+    Asking,
+    /// A part of the answer. The whole text follows when it is complete.
+    Part(String),
+    /// The parts so far do not count: another model is asked.
+    Again,
     /// The last tool finished.
     Done {
         ok: bool,
@@ -70,6 +78,8 @@ pub struct Agent {
     pub stop: Arc<AtomicBool>,
     messages: Vec<Value>,
     max_steps: usize,
+    /// What the model had written when it was interrupted.
+    unfinished: String,
 }
 
 impl Agent {
@@ -111,13 +121,18 @@ impl Agent {
                     name,
                     about,
                 } => eprintln!("[{backend}] {name} {about}"),
-                Event::Usage { .. } | Event::Done { .. } => {}
+                Event::Asking
+                | Event::Part(_)
+                | Event::Again
+                | Event::Usage { .. }
+                | Event::Done { .. } => {}
             }),
             backend: None,
             usage: Usage::default(),
             stop: Arc::default(),
             messages: vec![json!({"role": "system", "content": system})],
             max_steps,
+            unfinished: String::new(),
         }
     }
 
@@ -194,7 +209,7 @@ impl Agent {
         request.push(json!({"role": "user", "content":
             "Summarize our conversation so that it can continue from the summary alone. Keep the \
              goal, decisions, file names, results, and what is left to do. Write only the summary."}));
-        let reply = self.ask(&request, &json!([]))?;
+        let reply = self.ask(&request, &json!([]), false)?;
         let summary = reply.text().trim();
         if summary.is_empty() || reply.truncated {
             bail!("the model did not write a complete summary");
@@ -216,10 +231,33 @@ impl Agent {
     }
 
     /// Asks a model and keeps count of the tokens.
-    fn ask(&mut self, messages: &[Value], tools: &Value) -> Result<Reply> {
+    fn ask(&mut self, messages: &[Value], tools: &Value, show: bool) -> Result<Reply> {
+        (self.events)(Event::Asking);
+        let events = &mut self.events;
+        let mut said = String::new();
+        let mut hear = |part| match part {
+            Part::Text(text) => {
+                said += &text;
+                if show {
+                    events(Event::Part(visible(&text)));
+                }
+            }
+            Part::Again => {
+                said.clear();
+                events(Event::Again);
+            }
+        };
+        let mut listener = Listener {
+            hear: &mut hear,
+            stop: &self.stop,
+        };
         let reply = self
             .backends
-            .chat(messages, tools, self.backend.as_deref())?;
+            .chat(messages, tools, self.backend.as_deref(), &mut listener);
+        if reply.is_err() {
+            self.unfinished = said;
+        }
+        let reply = reply?;
         let (input, output) = reply.usage.unwrap_or_else(|| {
             self.usage.estimated = true;
             (self.guess(), reply.message.to_string().len() as u64 / 4)
@@ -235,15 +273,38 @@ impl Agent {
         Ok(reply)
     }
 
-    /// Answers one user message. On failure the conversation is left as it was.
+    /// Answers one user message. On failure the conversation is left as it was. When
+    /// the user stops it, what happened so far stays.
     pub fn send(&mut self, text: &str, pictures: &[Picture]) -> Result<String> {
         let before = self.messages.clone();
+        self.unfinished.clear();
         self.messages.push(media::message(text, pictures));
         let result = self.work();
-        if result.is_err() {
-            self.messages = before;
+        match &result {
+            Err(error) if error.to_string() == STOPPED => self.close_stopped(),
+            Err(_) => self.messages = before,
+            Ok(_) => {}
         }
         result
+    }
+
+    /// Services refuse a conversation in which a tool call has no result.
+    fn close_stopped(&mut self) {
+        let asked = self.messages.iter().rposition(|m| m["role"] == "assistant");
+        let calls = asked.and_then(|i| self.messages[i]["tool_calls"].as_array().cloned());
+        for call in calls.into_iter().flatten() {
+            let answers = |m: &Value| m["tool_call_id"] == call["id"];
+            if !self.messages[asked.unwrap_or(0)..].iter().any(answers) {
+                self.messages
+                    .push(json!({"role": "tool", "tool_call_id": call["id"],
+                    "content": "Error: the user stopped this"}));
+            }
+        }
+        self.tools.pictures.clear();
+        let said = std::mem::take(&mut self.unfinished);
+        let text = format!("{}\n\n{STOPPED_HERE}", said.trim());
+        self.messages
+            .push(json!({"role": "assistant", "content": text.trim()}));
     }
 
     fn work(&mut self) -> Result<String> {
@@ -255,7 +316,7 @@ impl Agent {
             forget_pictures(&mut self.messages, MAX_PICTURES);
             trim(&mut self.messages, MAX_HISTORY);
             let tools = self.tools.definitions();
-            let reply = self.ask(&self.messages.clone(), &tools)?;
+            let reply = self.ask(&self.messages.clone(), &tools, true)?;
             let calls = reply.message["tool_calls"]
                 .as_array()
                 .cloned()
@@ -276,6 +337,9 @@ impl Agent {
             }
             self.messages.push(reply.message);
             for call in calls {
+                if self.stop.load(Ordering::Relaxed) {
+                    bail!(STOPPED);
+                }
                 let name = call["function"]["name"].as_str().unwrap_or("");
                 let arguments = call["function"]["arguments"].as_str().unwrap_or("{}");
                 (self.events)(Event::Tool {

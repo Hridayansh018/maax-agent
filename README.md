@@ -52,7 +52,7 @@ of quota, MaaX tries the next.
 | **Use the computer** | Sees the screen and uses mouse and keyboard. Off by default |
 | **Share the work** | Gives parts of a large job to helper agents |
 | **Answer your phone** | Works on this PC while you write to your own Telegram bot |
-| **Fall back** | Moves on to the next model when one is busy or out of quota |
+| **Fall back** | Moves on to the next model when one is busy, silent or out of quota |
 
 ## Install
 
@@ -256,11 +256,10 @@ rules.
 
 ## Status
 
-MaaX is new: version 0.2.0. Things to know:
+MaaX is new: version 0.2.1. Things to know:
 
 - It is developed on Windows. Automatic tests also run on macOS and Linux, but few
   people have used it there yet.
-- Answers appear when they are finished, not word by word.
 - Computer use on Linux needs X11.
 
 ## Contribute

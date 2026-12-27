@@ -2,15 +2,17 @@
 //!
 //! In:  {"type":"message","text":..,"files":[paths]}   documents, pictures and other files
 //!      {"type":"approval","id":1,"decision":"yes"|"no"|"always"}
+//!      {"type":"stop"}                        gives up on the answer; "stopped" follows
 //!      {"type":"model","backend":name|null}   use one backend, or all in order
 //!      {"type":"browser","problem":null}      the app's browser runs, if it was asked for
 //!      {"type":"settings"}, {"type":"mcp"}, {"type":"clear"}, {"type":"compact"}, {"type":"status"}
-//! Out: ready, model, settings, tool, text, usage, approval, answer, compacted, status,
+//! Out: ready, model, settings, asking (the model), delta (a part of the text), again (the
+//!      parts so far do not count), stopped, tool, text, usage, approval, answer, compacted, status,
 //!      error (see the `send` calls below). With MAAX_APP_BROWSER set, also browser (please
 //!      start it) and tab (the one the agent uses).
 //! Progress notes go to standard error. Closing standard input ends the program.
 
-use crate::agent::{Agent, Event};
+use crate::agent::{Agent, Event, STOPPED};
 use crate::attach;
 use crate::config::Config;
 use crate::store::Session;
@@ -20,6 +22,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
@@ -42,6 +46,8 @@ enum Input {
     Browser {
         problem: Option<String>,
     },
+    /// Give up on the answer, and keep the chat.
+    Stop,
     /// The settings changed: say which models there are now.
     Settings,
     /// Start the MCP servers and say what they offer.
@@ -69,7 +75,7 @@ struct Heard {
 }
 
 /// Listens on a thread, so that closing the app ends a busy agent too.
-fn listen() -> Heard {
+fn listen(stop: Arc<AtomicBool>) -> Heard {
     let (inputs, input_queue) = channel();
     let (approvals, approval_queue) = channel();
     let (browsers, browser_queue) = channel();
@@ -79,6 +85,11 @@ fn listen() -> Heard {
             match serde_json::from_str(&line) {
                 Ok(Input::Approval { id, decision }) => drop(approvals.send((id, decision))),
                 Ok(Input::Browser { problem }) => drop(browsers.send(problem)),
+                Ok(Input::Stop) => {
+                    stop.store(true, Ordering::Relaxed);
+                    // An open question is over too.
+                    let _ = approvals.send((0, Decision::No));
+                }
                 Ok(input) => drop(inputs.send(input)),
                 Err(e) => send(json!({"type": "error", "text": format!("bad input: {e}")})),
             }
@@ -113,7 +124,8 @@ pub fn run(mut agent: Agent, mut session: Session, config: Option<PathBuf>) -> R
         inputs,
         approvals,
         browsers,
-    } = listen();
+    } = listen(agent.stop.clone());
+    let stop = agent.stop.clone();
     if std::env::var_os("MAAX_APP_BROWSER").is_some() {
         agent.tools.browser_host = Some(Box::new(move || {
             // An answer that came too late belongs to an earlier question.
@@ -135,6 +147,8 @@ pub fn run(mut agent: Agent, mut session: Session, config: Option<PathBuf>) -> R
         loop {
             match approvals.recv() {
                 Ok((answered, decision)) if answered == id => return decision,
+                // One that came while nothing was asked is old.
+                Ok((0, _)) if stop.load(Ordering::Relaxed) => return Decision::No,
                 Ok(_) => {}
                 Err(_) => return Decision::No,
             }
@@ -156,6 +170,9 @@ pub fn run(mut agent: Agent, mut session: Session, config: Option<PathBuf>) -> R
                 shown = tab;
             }
         }
+        Event::Asking => send(json!({"type": "asking"})),
+        Event::Part(text) => send(json!({"type": "delta", "text": text})),
+        Event::Again => send(json!({"type": "again"})),
         Event::Usage {
             backend,
             model,
@@ -173,7 +190,13 @@ pub fn run(mut agent: Agent, mut session: Session, config: Option<PathBuf>) -> R
             agent.backends.update(&config);
             agent.tools.configure(&config);
         }
+        agent.stop.store(false, Ordering::Relaxed);
         if let Err(e) = handle(input, &mut agent, &mut session) {
+            if e.to_string() == STOPPED {
+                save(&agent, &mut session);
+                send(json!({"type": "stopped"}));
+                continue;
+            }
             send(json!({"type": "error", "text": format!("{e:#}")}));
         }
     }
@@ -200,7 +223,7 @@ fn handle(input: Input, agent: &mut Agent, session: &mut Session) -> Result<()> 
             send(json!({"type": "model", "backend": agent.backend}));
         }
         Input::Mcp => {
-            agent.tools.prepare();
+            agent.tools.mcp.refresh();
             send(json!({"type": "mcp", "items": agent.tools.mcp.status()}));
         }
         Input::Settings => {
@@ -221,7 +244,7 @@ fn handle(input: Input, agent: &mut Agent, session: &mut Session) -> Result<()> 
         Input::Status => {
             send(json!({"type": "status", "items": agent.backends.status()}));
         }
-        Input::Approval { .. } | Input::Browser { .. } => {}
+        Input::Approval { .. } | Input::Browser { .. } | Input::Stop => {}
     }
     Ok(())
 }

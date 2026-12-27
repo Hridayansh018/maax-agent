@@ -31,6 +31,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let bottom = Bottom::new(app, width, area.height as usize);
     let roomy = area.height >= 18 && area.width >= 70;
     let busy_with = match (app.working(), app.waiting) {
+        (Some(_), _) if let Some(time) = app.slow() => Some(format!(
+            " The model has not answered for {}s. Esc stops, then /model picks another",
+            time.as_secs()
+        )),
         (Some(time), _) => Some(format!(" Working {}s, Esc to stop", time.as_secs())),
         (None, Some(what)) => Some(format!(" {what}...")),
         _ => None,
@@ -394,7 +398,7 @@ fn lines(item: &Item, width: usize) -> Vec<Line<'static>> {
             }
             out
         }
-        Entry::Answer(text) => markdown(text, width),
+        Entry::Answer(text) | Entry::Partial(text) => markdown(text, width),
         Entry::Tool(name, about) => {
             // Tool calls follow each other closely.
             let pieces = [

@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use std::io::{Read, Seek, SeekFrom};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub struct Output {
@@ -19,7 +20,7 @@ impl Output {
     pub fn describe(&self) -> String {
         match self.status {
             Some(status) => status.to_string(),
-            None => "timed out and was stopped".into(),
+            None => "was stopped before it finished".into(),
         }
     }
 }
@@ -37,7 +38,17 @@ pub fn shell(line: &str) -> Command {
     }
 }
 
-pub fn run(mut command: Command, hidden_vars: &[String], timeout: Duration) -> Result<Output> {
+pub fn run(command: Command, hidden_vars: &[String], timeout: Duration) -> Result<Output> {
+    run_until(command, hidden_vars, timeout, &AtomicBool::new(false))
+}
+
+/// The same, but `stop` ends it early.
+pub fn run_until(
+    mut command: Command,
+    hidden_vars: &[String],
+    timeout: Duration,
+    stop: &AtomicBool,
+) -> Result<Output> {
     for var in hidden_vars {
         command.env_remove(var);
     }
@@ -59,7 +70,7 @@ pub fn run(mut command: Command, hidden_vars: &[String], timeout: Duration) -> R
         if let Some(status) = child.try_wait()? {
             break Some(status);
         }
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline || stop.load(Ordering::Relaxed) {
             kill_tree(&mut child);
             break None;
         }
@@ -93,7 +104,7 @@ pub fn kill_tree(child: &mut Child) {
 
 /// An unnamed-in-practice temporary file, removed as soon as the system allows.
 fn tempfile() -> Result<std::fs::File> {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
         "maax-{}-{}-{}.log",

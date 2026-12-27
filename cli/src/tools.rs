@@ -154,6 +154,13 @@ fn definitions() -> Value {
                 "enter": {"type": "boolean", "description": "Press Enter afterwards"}}),
             &["number", "text"]
         ),
+        tool(
+            "playwright_start",
+            "Get the tools of Playwright, for longer automations in the browser such as testing a \
+             website. Not needed to read a page or to click a few times.",
+            json!({}),
+            &[]
+        ),
         tool("browser_look", "See the page as a picture.", json!({}), &[]),
         tool("computer_look", "See the user's screen.", json!({}), &[]),
         tool(
@@ -220,6 +227,7 @@ pub struct Tools {
     browser: Option<maax_browser::Host>,
     /// Asks the app to start its browser, which then shows what the agent does.
     pub browser_host: Option<BrowserHost>,
+    has_playwright: bool,
     /// The site that Playwright has open, and how it described the page.
     playwright: Option<String>,
     snapshot: String,
@@ -258,6 +266,7 @@ impl Tools {
             tab: None,
             browser: None,
             browser_host: None,
+            has_playwright: false,
             playwright: None,
             snapshot: String::new(),
             pages: web::Library::default(),
@@ -282,13 +291,13 @@ impl Tools {
             self.tab = None;
             self.browser = None;
         }
-        let mut wanted = config.servers.clone();
-        if config.playwright && self.browser_use {
-            wanted.extend(playwright::server());
+        self.has_playwright = config.playwright && self.browser_use;
+        if !self.has_playwright {
+            self.mcp.close(playwright::NAME);
         }
-        let servers = format!("{wanted:?}");
+        let servers = format!("{:?}", config.servers);
         if servers != self.servers {
-            self.mcp = Mcp::new(&wanted);
+            self.mcp = Mcp::new(&config.servers, &self.hidden_vars);
             self.servers = servers;
         }
     }
@@ -296,7 +305,7 @@ impl Tools {
     /// Starts what has to run before the model can be told about its tools.
     pub fn prepare(&mut self) {
         if self.is_allowed("mcp__") {
-            self.mcp.start(&self.hidden_vars);
+            self.mcp.prepare();
         }
     }
 
@@ -316,6 +325,9 @@ impl Tools {
     }
 
     fn is_allowed(&self, name: &str) -> bool {
+        if name == "playwright_start" {
+            return self.is_allowed("browser_open") && self.is_allowed("mcp__");
+        }
         self.allowed.as_ref().is_none_or(|names| {
             // Groups have one name: "browser" stands for "browser_open" and so on.
             names
@@ -338,6 +350,7 @@ impl Tools {
                 let name = t["function"]["name"].as_str().unwrap_or("");
                 self.is_allowed(name)
                     && (own_browser || !name.starts_with("browser_"))
+                    && (name != "playwright_start" || (own_browser && self.has_playwright))
                     && (self.computer_use || !name.starts_with("computer_"))
                     && !(self.helper && name == "run_agent")
                     && (self.outbox.is_some() || name != "send_file")
@@ -351,6 +364,7 @@ impl Tools {
 
     /// Runs one tool call. Failures become text so the model can react to them.
     pub fn call(&mut self, name: &str, arguments: &str, backends: &mut Manager) -> String {
+        self.mcp.stop = self.stop.clone();
         let result = serde_json::from_str::<Value>(arguments)
             .context("the arguments are not valid JSON")
             .and_then(|args| self.dispatch(name, &args, backends));
@@ -454,7 +468,12 @@ impl Tools {
                 let mut command = process::shell(line);
                 command.current_dir(plain(&self.root));
                 let limit = args["timeout_secs"].as_u64().unwrap_or(600).clamp(1, 3600);
-                let out = process::run(command, &self.hidden_vars, Duration::from_secs(limit))?;
+                let out = process::run_until(
+                    command,
+                    &self.hidden_vars,
+                    Duration::from_secs(limit),
+                    &self.stop,
+                )?;
                 Ok(format!("[{}]\n{}", out.describe(), out.text))
             }
             "run_pipeline" => {
@@ -473,13 +492,23 @@ impl Tools {
                     "Run this pipeline",
                     &summary,
                 )?;
-                let folder = pipeline.run(&plain(&self.root), backends, &self.hidden_vars)?;
+                let folder =
+                    pipeline.run(&plain(&self.root), backends, &self.hidden_vars, &self.stop)?;
                 Ok(format!("Finished. Results are in {}", folder.display()))
             }
             name if name.starts_with("document_") => self.document(name, args),
             "run_agent" => {
                 let name = args["agent"].as_str().filter(|a| !a.trim().is_empty());
                 self.help(arg("task")?, name, backends)
+            }
+            "playwright_start" if self.has_playwright => {
+                let server = playwright::server().context("the browser cannot be prepared")?;
+                self.mcp.open(server)?;
+                Ok(
+                    "Playwright runs. Use its tools from now on, which begin with \
+                    mcp__playwright__. Start with browser_navigate."
+                        .into(),
+                )
             }
             name if name.starts_with("mcp__") => {
                 let Some((server, tool)) = self.mcp.find(name) else {

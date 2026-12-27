@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
 
 pub enum Entry {
     User(String, Vec<Attached>),
@@ -58,6 +59,13 @@ pub struct Running {
     pub tokens: u64,
     pub limit: Option<u64>,
     limits: Vec<(String, u64)>,
+    /// Since when it works, and since when a model is being asked.
+    pub since: Instant,
+    pub asking: Option<Instant>,
+    /// The answer that is being written.
+    pub partial: String,
+    /// Since when it was asked to stop.
+    pub stopping: Option<Instant>,
     /// It waits for the app to start the browser.
     pub wants_browser: bool,
     /// The browser tab it works in.
@@ -147,6 +155,10 @@ impl Running {
             tokens: 0,
             limit: None,
             limits: Vec::new(),
+            since: Instant::now(),
+            asking: None,
+            partial: String::new(),
+            stopping: None,
             wants_browser: false,
             tab: None,
             stdin: child.stdin.take(),
@@ -172,6 +184,7 @@ impl Running {
                 }
             };
             let text = |key: &str| message[key].as_str().unwrap_or("").to_string();
+            self.asking = None;
             match message["type"].as_str().unwrap_or("") {
                 "ready" => {
                     self.state = State::Ready;
@@ -188,6 +201,25 @@ impl Running {
                     }
                 }
                 "settings" => self.read_models(&message),
+                "asking" => self.asking = Some(Instant::now()),
+                "delta" => self.partial += &text("text"),
+                "again" => {
+                    self.partial.clear();
+                    self.asking = Some(Instant::now());
+                }
+                "stopped" => {
+                    self.state = State::Ready;
+                    self.stopping = None;
+                    self.discard_sent();
+                    let said = std::mem::take(&mut self.partial);
+                    if !said.trim().is_empty() {
+                        self.entries.push(Entry::Agent(said));
+                    }
+                    let note = "Stopped. You can go on, or choose another model below.";
+                    self.entries.push(Entry::Note(note.into()));
+                    // It was saved, so it belongs in the list of chats.
+                    answered = true;
+                }
                 "browser" => self.wants_browser = true,
                 "tab" => self.tab = message["id"].as_str().map(String::from),
                 "model" => self.model = message["backend"].as_str().map(String::from),
@@ -198,7 +230,10 @@ impl Running {
                     self.limit = limit.map(|l| l.1);
                     self.answered = Some(name);
                 }
-                "text" => self.entries.push(Entry::Agent(text("text"))),
+                "text" => {
+                    self.partial.clear();
+                    self.entries.push(Entry::Agent(text("text")));
+                }
                 "tool" => {
                     let line = format!("{} {} ({})", text("name"), text("about"), text("backend"));
                     self.entries.push(Entry::Note(line));
@@ -215,12 +250,16 @@ impl Running {
                 }
                 "answer" => {
                     self.state = State::Ready;
+                    self.partial.clear();
+                    self.stopping = None;
                     self.discard_sent();
                     self.entries.push(Entry::Agent(text("text")));
                     answered = true;
                 }
                 "error" => {
                     self.state = State::Ready;
+                    self.partial.clear();
+                    self.stopping = None;
                     self.discard_sent();
                     self.entries.push(Entry::Error(text("text")));
                 }
@@ -269,6 +308,7 @@ impl Running {
         }
         self.draft.clear();
         self.state = State::Working;
+        self.since = Instant::now();
         let pictures = std::mem::take(&mut self.attached);
         let files: Vec<_> = pictures.iter().map(|p| p.path.to_string_lossy()).collect();
         self.write(json!({"type": "message", "text": text, "files": files}));
@@ -325,6 +365,14 @@ impl Running {
                 a.answer.get_or_insert("Stopped before an answer");
             }
         }
+    }
+
+    /// Asks it to give up on the answer. The chat goes on.
+    pub fn interrupt(&mut self) {
+        self.stopping = Some(Instant::now());
+        self.expire_approvals();
+        self.state = State::Working;
+        self.write(json!({"type": "stop"}));
     }
 
     /// Ends the agent and any command it is running.

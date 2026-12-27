@@ -52,6 +52,51 @@ fn api(replies: Vec<(u16, Value)>) -> (String, Requests) {
     (url, seen)
 }
 
+/// A model that writes these parts one after the other. After the last one it goes
+/// silent, unless that is "[DONE]".
+fn writes(answers: Vec<Vec<Value>>) -> (String, Requests) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen: Requests = Arc::default();
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        let mut open = Vec::new();
+        for (parts, stream) in answers.into_iter().zip(listener.incoming()) {
+            let mut reader = BufReader::new(stream.unwrap());
+            let (mut length, mut line) = (0, String::new());
+            while reader.read_line(&mut line).unwrap() > 2 {
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            log.lock()
+                .unwrap()
+                .push(serde_json::from_slice(&body).unwrap());
+            if !parts.is_empty() {
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                reader.get_mut().write_all(head.as_bytes()).unwrap();
+            }
+            for part in &parts {
+                let text = part.as_str().map_or(part.to_string(), String::from);
+                write!(reader.get_mut(), "data: {text}\n\n").unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            // Closing the connection would be an answer too.
+            if parts.last() != Some(&json!("[DONE]")) {
+                open.push(reader);
+            }
+        }
+    });
+    (url, seen)
+}
+
+fn part(text: &str) -> Value {
+    json!({"choices": [{"delta": {"content": text}}]})
+}
+
 fn says(text: &str) -> (u16, Value) {
     (
         200,
@@ -618,6 +663,7 @@ fn uses_tools_of_old_and_new_mcp_servers() {
             calls("mcp__my_tools__add_up", json!({"a": 41})),
             says("42"),
         ]);
+        let first = url.clone();
         let config = backend("a", &url, "api_key_env='MAAX_TEST_KEY'")
             + &format!(
                 "[[mcp]]\nname='my tools'\ncommand=['{}','pretend_mcp_server','--ignored','--nocapture']\n\
@@ -635,7 +681,187 @@ fn uses_tools_of_old_and_new_mcp_servers() {
                 .contains("mcp__my_tools__second")
         );
         assert_eq!(seen[1]["messages"][3]["content"], "sum 42, key hidden");
+
+        // Now its tools are known, so it only starts when one of them is used.
+        for (replies, started) in [
+            (vec![says("Hello!")], false),
+            (
+                vec![calls("mcp__my_tools__add_up", json!({"a": 1})), says("2")],
+                true,
+            ),
+        ] {
+            let (url, seen) = api(replies);
+            let config = config.replace(&first, &url);
+            let out = maax(&dir, &config, &["ask", "hi"], "y\n");
+            assert!(out.status.success(), "{}", text(&out.stderr));
+            assert_eq!(
+                text(&out.stderr).contains("starting the MCP server"),
+                started
+            );
+            let seen = seen.lock().unwrap();
+            assert!(
+                seen[0]["tools"]
+                    .to_string()
+                    .contains("mcp__my_tools__second")
+            );
+        }
     }
+}
+
+#[test]
+fn moves_on_from_a_silent_model_and_shows_the_answer_as_it_is_written() {
+    let dir = folder("stream");
+    let (silent, _) = writes(vec![vec![]]);
+    let usage = json!({"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 3}});
+    let (quick, seen) = writes(vec![
+        vec![part("Good "), part("morning"), usage, json!("[DONE]")],
+        vec![part("Hello again"), json!("[DONE]")],
+    ]);
+    let config =
+        backend("silent", &silent, "request_timeout_secs=1") + &backend("quick", &quick, "");
+    let mut child = serve(&dir, &config, &[]);
+    child.next();
+    child.send(json!({"type": "message", "text": "hi"}));
+    assert_eq!(child.next()["type"], "again");
+    assert_eq!(child.next(), json!({"type": "delta", "text": "Good "}));
+    assert_eq!(child.next(), json!({"type": "delta", "text": "morning"}));
+    let used = child.any();
+    assert_eq!(
+        (&used["backend"], &used["usage"]["context"]),
+        (&json!("quick"), &json!(10))
+    );
+    assert_eq!(
+        child.next(),
+        json!({"type": "answer", "text": "Good morning"})
+    );
+    assert_eq!(seen.lock().unwrap()[0]["stream"], true);
+    // The next time, the silent one is not asked first.
+    child.send(json!({"type": "message", "text": "and now"}));
+    assert_eq!(
+        child.next(),
+        json!({"type": "delta", "text": "Hello again"})
+    );
+    child.finish();
+}
+
+#[test]
+fn asks_again_in_one_piece_if_a_service_wants_that() {
+    let dir = folder("whole");
+    let refuse = |what: &str| {
+        (
+            400,
+            json!({"error": {"message": format!("{what} is not supported")}}),
+        )
+    };
+    let (url, seen) = api(vec![
+        refuse("stream_options"),
+        refuse("stream"),
+        says("one"),
+        says("two"),
+    ]);
+    let mut child = serve(&dir, &backend("a", &url, ""), &[]);
+    child.next();
+    for answer in ["one", "two"] {
+        child.send(json!({"type": "message", "text": "hi"}));
+        assert_eq!(child.next(), json!({"type": "answer", "text": answer}));
+    }
+    let seen = seen.lock().unwrap();
+    let asked: Vec<_> = seen
+        .iter()
+        .map(|r| (r["stream"] == true, r["stream_options"].is_object()))
+        .collect();
+    // It remembers what the service can do.
+    assert_eq!(
+        asked,
+        [(true, true), (true, false), (false, false), (false, false)]
+    );
+    child.finish();
+}
+
+#[test]
+fn stopping_keeps_the_chat() {
+    let dir = folder("stop");
+    let wait = if cfg!(windows) {
+        "Start-Sleep 60"
+    } else {
+        "sleep 60"
+    };
+    let run = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function":
+        {"name": "run_command", "arguments": json!({"command": wait}).to_string()}}]}, "finish_reason": "tool_calls"}]});
+    let (url, seen) = writes(vec![
+        vec![part("Once upon")],
+        vec![run.clone(), json!("[DONE]")],
+        vec![run, json!("[DONE]")],
+        vec![part("Fine."), json!("[DONE]")],
+    ]);
+    let mut child = serve(&dir, &backend("a", &url, ""), &[]);
+    let id = child.next()["session"].as_str().unwrap().to_string();
+    let begun = std::time::Instant::now();
+
+    // While it writes.
+    child.send(json!({"type": "message", "text": "tell a story"}));
+    assert_eq!(child.next()["text"], "Once upon");
+    child.send(json!({"type": "stop"}));
+    assert_eq!(child.next()["type"], "stopped");
+    // While a command runs.
+    child.send(json!({"type": "message", "text": "wait"}));
+    assert_eq!(child.next()["type"], "tool");
+    let ask = child.next();
+    child.send(json!({"type": "approval", "id": ask["id"], "decision": "yes"}));
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    child.send(json!({"type": "stop"}));
+    assert_eq!(child.next()["type"], "stopped");
+    // While it asks for permission.
+    child.send(json!({"type": "message", "text": "wait again"}));
+    assert_eq!(child.next()["type"], "tool");
+    assert_eq!(child.next()["type"], "approval");
+    child.send(json!({"type": "stop"}));
+    assert_eq!(child.next()["type"], "stopped");
+    assert!(begun.elapsed().as_secs() < 20);
+
+    child.send(json!({"type": "message", "text": "go on"}));
+    assert_eq!(child.next()["text"], "Fine.");
+    assert_eq!(child.next()["type"], "answer");
+    child.finish();
+    let seen = seen.lock().unwrap();
+    let last = seen[3]["messages"].as_array().unwrap();
+    assert_eq!(
+        last[2]["content"],
+        "Once upon\n\n[You stopped the answer here.]"
+    );
+    // Every call has a result, or services would refuse the conversation.
+    let count = |role: &str| last.iter().filter(|m| m["role"] == role).count();
+    assert_eq!(
+        (count("user"), count("tool"), count("assistant")),
+        (4, 2, 5)
+    );
+
+    let mut child = serve(
+        &dir,
+        &backend("a", "http://127.0.0.1:9", ""),
+        &["--session", &id],
+    );
+    assert_eq!(child.next()["history"][0]["text"], "tell a story");
+    child.finish();
+}
+
+#[test]
+fn saying_hi_starts_nothing() {
+    let dir = folder("hi");
+    let (url, seen) = api(vec![says("Hello!")]);
+    let config = format!(
+        "browser_use=true\nplaywright=true\n{}",
+        backend("a", &url, "")
+    );
+    let out = maax(&dir, &config, &["ask", "hi"], "");
+    assert_eq!(text(&out.stdout).trim(), "Hello!");
+    assert!(
+        !text(&out.stderr).contains("starting"),
+        "{}",
+        text(&out.stderr)
+    );
+    let tools = seen.lock().unwrap()[0]["tools"].to_string();
+    assert!(tools.contains("playwright_start") && !tools.contains("mcp__"));
 }
 
 #[test]
@@ -906,9 +1132,14 @@ impl Served {
     }
 
     fn any(&mut self) -> Value {
-        let mut line = String::new();
-        self.1.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap()
+        loop {
+            let mut line = String::new();
+            self.1.read_line(&mut line).unwrap();
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if message["type"] != "asking" {
+                return message;
+            }
+        }
     }
 
     fn send(&mut self, value: Value) {

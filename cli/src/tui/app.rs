@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+/// A model that takes longer than this may be overloaded.
+const SLOW: Duration = Duration::from_secs(20);
+
 pub const COMMANDS: [(&str, &str, &str); 28] = [
     ("help", "", "Show the commands and keys"),
     (
@@ -97,6 +100,8 @@ pub enum Entry {
     Banner,
     User(String),
     Answer(String),
+    /// An answer that is still being written.
+    Partial(String),
     Tool(String, String),
     Note(String),
     Error(String),
@@ -257,6 +262,10 @@ pub struct App {
     dismissed: Option<String>,
     pub scroll: usize,
     pub attached: Vec<PathBuf>,
+    /// Since when a model is being asked.
+    asking: Option<Instant>,
+    /// The agent was asked to stop.
+    stopping: bool,
     pub folder: PathBuf,
     pub agent: Option<String>,
     pub usage: Usage,
@@ -301,6 +310,8 @@ impl App {
             dismissed: None,
             scroll: 0,
             attached: Vec::new(),
+            asking: None,
+            stopping: false,
             folder: PathBuf::new(),
             agent: None,
             usage: Usage::default(),
@@ -349,6 +360,12 @@ impl App {
         (since.elapsed() < Duration::from_secs(4)).then_some(text)
     }
 
+    /// How long the model has kept us waiting, if that is unusually long.
+    pub fn slow(&self) -> Option<Duration> {
+        let waited = self.asking?.elapsed();
+        (self.working().is_some() && waited > SLOW).then_some(waited)
+    }
+
     pub fn working(&self) -> Option<Duration> {
         match self.state {
             State::Working(since) if self.approval.is_none() => Some(since.elapsed()),
@@ -367,6 +384,7 @@ impl App {
 
     fn work(&mut self) {
         self.state = State::Working(Instant::now());
+        self.stopping = false;
     }
 
     // --- Models and tokens ---
@@ -800,6 +818,12 @@ impl App {
             }
         };
         let text = |key: &str| message[key].as_str().unwrap_or("").to_string();
+        self.asking = None;
+        let kind = message["type"].as_str().unwrap_or("");
+        // The whole text replaces its parts.
+        if ["text", "answer", "again", "error"].contains(&kind) {
+            self.partial(None);
+        }
         match message["type"].as_str().unwrap_or("") {
             "ready" => self.ready(&message),
             "settings" => {
@@ -818,6 +842,24 @@ impl App {
                 if std::mem::take(&mut self.announce_model) {
                     self.note(format!("Now using {}", self.model()));
                 }
+            }
+            "asking" | "again" => self.asking = Some(Instant::now()),
+            "delta" => self.partial(Some(&text("text"))),
+            "stopped" => {
+                if let Some(Item {
+                    entry: Entry::Partial(said),
+                    ..
+                }) = self.items.last_mut()
+                {
+                    let said = std::mem::take(said);
+                    self.partial(None);
+                    self.push(Entry::Answer(said));
+                }
+                self.state = State::Ready;
+                self.approval = None;
+                self.stopping = false;
+                self.saved = true;
+                self.note("Stopped. You can go on, or choose another model with /model.");
             }
             "text" => self.push(Entry::Answer(text("text"))),
             "tool" => self.push(Entry::Tool(text("name"), text("about"))),
@@ -1177,7 +1219,28 @@ impl App {
         self.note(why);
     }
 
+    /// Adds to the answer that is being written, or takes it away.
+    fn partial(&mut self, more: Option<&str>) {
+        let last = self.items.last_mut();
+        match (last.map(|i| (&mut i.entry, &mut i.drawn)), more) {
+            (Some((Entry::Partial(text), drawn)), Some(more)) => {
+                text.push_str(more);
+                *drawn = None;
+            }
+            (Some((Entry::Partial(_), _)), None) => drop(self.items.pop()),
+            (_, Some(more)) => self.push(Entry::Partial(more.into())),
+            (_, None) => {}
+        }
+    }
+
+    /// Asks the agent to give up on its answer. The second time, ends it.
     fn interrupt(&mut self) {
+        if !std::mem::replace(&mut self.stopping, true) {
+            self.approval = None;
+            self.outbox.push(json!({"type": "stop"}));
+            return self.flash("Stopping. Press Esc again to stop at once");
+        }
+        self.stopping = false;
         self.start_again("Stopped. The AI will not remember your last message.");
         self.outbox.clear();
     }

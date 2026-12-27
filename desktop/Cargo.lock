@@ -2255,7 +2255,7 @@ dependencies = [
 
 [[package]]
 name = "maax-browser"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "image",
@@ -2265,7 +2265,7 @@ dependencies = [
 
 [[package]]
 name = "maax-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "eframe",
@@ -2282,7 +2282,7 @@ dependencies = [
 
 [[package]]
 name = "maax-documents"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "hayro",
